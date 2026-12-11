@@ -785,14 +785,19 @@
   /* ---------------- standards ---------------- */
   async function renderStandards() {
     loading();
+    var canEdit = staff.role === 'super' || staff.role === 'quality';
+    var isHead = staff.role === 'standard';
+    var stdQuery = 'sv_standards?select=id,code,name,sort_order,sv_surveys(count)&order=sort_order.asc';
+    if (isHead && staff.standard_id) stdQuery += '&id=eq.' + staff.standard_id;
     var rows;
-    try { rows = await rest('sv_standards?select=id,code,name,sort_order,sv_surveys(count)&order=sort_order.asc'); }
+    try { rows = await rest(stdQuery); }
     catch (e) { shell('standards', '<div class="card"><p class="alert">' + esc(e.message) + '</p></div>'); return; }
     cache.standards = rows || [];
-    var canEdit = staff.role === 'super';
 
     var body = '<div class="page-head"><div><h1>المعايير</h1>' +
-      '<div class="sub">قائمة المعايير التي تُبنى عليها الاستبيانات. تُضاف وتُعدل من هنا دون الحاجة إلى تعديل الموقع.</div></div></div>';
+      '<div class="sub">' + (canEdit
+        ? 'قائمة المعايير التي تُبنى عليها الاستبيانات. تُضاف وتُعدل من هنا دون الحاجة إلى تعديل الموقع.'
+        : 'المعيار المسؤول عنه حسابك.') + '</div></div></div>';
 
     if (canEdit) {
       body += '<div class="card"><h2>إضافة معيار</h2><div class="grid cols-3">' +
@@ -802,7 +807,7 @@
         '</div></div>';
     }
 
-    body += '<div class="card"><h2>المعايير المسجلة</h2>' +
+    body += '<div class="card"><h2>' + (isHead ? 'معيارك' : 'المعايير المسجلة') + '</h2>' +
       (rows.length ? '<div class="table-wrap"><table class="data"><thead><tr><th>الكود</th><th>الاسم</th><th>عدد الاستبيانات</th>' +
         (canEdit ? '<th>إجراءات</th>' : '') + '</tr></thead><tbody>' +
         rows.map(function (s) {

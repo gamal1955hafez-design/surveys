@@ -434,6 +434,8 @@
       '</div>' +
       '<div class="btn-row" style="position:sticky;bottom:12px;background:var(--bg);padding:10px 0">' +
         '<button class="btn gold" id="btn-save">حفظ الاستبيان</button>' +
+        (id ? '<button class="btn ghost" id="btn-print-form">طباعة الاستبيان</button>' : '') +
+        (id ? '<button class="btn ghost" id="btn-pdf-form">تحميل PDF للاستبيان</button>' : '') +
         (id ? '<a class="btn ghost" href="#/survey/' + id + '">النتائج والتحليل</a>' : '') +
         (id ? '<button class="btn danger" id="btn-del">حذف الاستبيان</button>' : '') +
       '</div>';
@@ -475,6 +477,12 @@
       }
     };
     document.getElementById('btn-save').onclick = saveSurvey;
+    var pform = document.getElementById('btn-print-form');
+    if (pform) pform.onclick = function () { printDoc(surveyFormHtml(currentFormSurvey(), currentStdName())); };
+    var dform = document.getElementById('btn-pdf-form');
+    if (dform) dform.onclick = function () {
+      downloadPdf(surveyFormHtml(currentFormSurvey(), currentStdName()), safeName(currentFormSurvey().title) + ' - الاستبيان.pdf');
+    };
     var del = document.getElementById('btn-del');
     if (del) del.onclick = deleteSurvey;
   }
@@ -729,7 +737,8 @@
         '<div class="btn-row">' +
           '<a class="btn ghost" href="#/survey/' + id + '/edit">تعديل</a>' +
           '<button class="btn ghost" id="btn-export">تصدير Excel</button>' +
-          '<button class="btn ghost" id="btn-print">طباعة / PDF</button>' +
+          '<button class="btn ghost" id="btn-pdf">تحميل PDF للنتائج</button>' +
+          '<button class="btn ghost" id="btn-print">طباعة النتائج</button>' +
           '<a class="btn ghost" href="#/">رجوع</a>' +
         '</div>' +
       '</div>' +
@@ -752,7 +761,10 @@
 
     var cp = document.getElementById('btn-copy');
     if (cp) cp.onclick = function () { copyText(surveyLink(id), 'تم نسخ رابط المشاركة'); };
-    document.getElementById('btn-print').onclick = function () { window.print(); };
+    document.getElementById('btn-print').onclick = function () { printDoc(resultsHtml(survey, std, a)); };
+    document.getElementById('btn-pdf').onclick = function () {
+      downloadPdf(resultsHtml(survey, std, a), safeName(survey.title) + ' - النتائج.pdf');
+    };
     document.getElementById('btn-export').onclick = function () { exportCsv(survey, responses || []); };
   }
 
@@ -780,6 +792,180 @@
     aEl.download = (survey.title || 'survey').replace(/[\\/:*?"<>|]/g, '-') + '.csv';
     document.body.appendChild(aEl); aEl.click(); document.body.removeChild(aEl);
     setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+  }
+
+  /* ---------------- print & pdf ---------------- */
+  var DOC_UNIT = 'وحدة الاستبيانات الإلكترونية';
+  var DOC_COLLEGE = 'كلية علوم الرياضة – جامعة طنطا';
+
+  function docHead(title, sub) {
+    var d = '';
+    try { d = new Date().toLocaleDateString('ar-EG', { dateStyle: 'long' }); } catch (e) { d = ''; }
+    return '<div class="pd-head">' +
+      '<div class="pd-unit">' + DOC_UNIT + '</div>' +
+      '<div class="pd-college">' + DOC_COLLEGE + '</div>' +
+      '<div class="pd-title">' + esc(title || 'بدون عنوان') + '</div>' +
+      (sub ? '<div class="pd-sub">' + esc(sub) + '</div>' : '') +
+      (d ? '<div class="pd-date">' + esc(d) + '</div>' : '') +
+      '</div>';
+  }
+
+  function surveyFormHtml(survey, stdName) {
+    var qs = survey.questions || [];
+    var body = qs.map(function (q, i) {
+      var ans;
+      if (q.type === 'scale') {
+        ans = '<div class="pd-opts">' + [1, 2, 3, 4, 5].map(function (n) {
+          return '<span class="pd-opt"><span class="pd-box"></span>' + n + ' من 5</span>';
+        }).join('') + '</div>';
+      } else if (q.type === 'yesno') {
+        ans = '<div class="pd-opts"><span class="pd-opt"><span class="pd-box"></span>نعم</span>' +
+          '<span class="pd-opt"><span class="pd-box"></span>لا</span></div>';
+      } else if (q.type === 'choice') {
+        ans = '<div class="pd-opts">' + (q.options || []).map(function (o) {
+          return '<span class="pd-opt"><span class="pd-box"></span>' + esc(o) + '</span>';
+        }).join('') + '</div>';
+      } else {
+        ans = '<div class="pd-lines"><span></span><span></span><span></span></div>';
+      }
+      return '<div class="pd-q">' +
+        '<div class="pd-qtext">' + (i + 1) + '. ' + esc(q.text || '') +
+        (q.axis ? ' <span class="pd-tag">' + esc(q.axis) + '</span>' : '') +
+        (q.required === false ? ' <span class="pd-tag pd-opt-tag">اختياري</span>' : '') + '</div>' + ans + '</div>';
+    }).join('');
+    return docHead(survey.title, stdName + (survey.description ? ' — ' + survey.description : '')) +
+      (body || '<p class="pd-empty">لا توجد أسئلة في هذا الاستبيان.</p>') +
+      '<div class="pd-foot">' + DOC_UNIT + ' — ' + DOC_COLLEGE + '</div>';
+  }
+
+  function resultsHtml(survey, stdName, a) {
+    var kpis = '<table class="pd-kpi"><tr>' +
+      '<td><div class="pd-kpi-v">' + a.n + '</div><div class="pd-kpi-l">عدد الاستجابات</div></td>' +
+      '<td><div class="pd-kpi-v">' + a.qs.length + '</div><div class="pd-kpi-l">عدد الأسئلة</div></td>' +
+      '<td><div class="pd-kpi-v">' + (a.overall !== null ? fmt(a.overall) + ' من 5' : '—') + '</div><div class="pd-kpi-l">المتوسط العام</div></td>' +
+      '</tr></table>';
+
+    var axis = a.axes.length ? '<h2 class="pd-h2">تحليل المحاور</h2>' +
+      '<table class="pd-tbl"><thead><tr><th>المحور</th><th>المتوسط</th><th>عدد الإجابات</th></tr></thead><tbody>' +
+      a.axes.map(function (ax) {
+        return '<tr><td>' + esc(ax.name) + '</td><td>' + fmt(ax.avg) + ' من 5</td><td>' + ax.count + '</td></tr>';
+      }).join('') + '</tbody></table>' : '';
+
+    var sw = '<h2 class="pd-h2">نقاط القوة والضعف</h2><table class="pd-tbl pd-sw"><tbody>' +
+      '<tr><th>نقاط القوة</th><td>' + (a.strengths.length ? a.strengths.map(function (x) {
+        return esc(x.name) + ' — متوسط ' + fmt(x.avg) + ' من 5';
+      }).join('<br>') : 'لا توجد بيانات كافية.') + '</td></tr>' +
+      '<tr><th>نقاط تحتاج تحسيناً</th><td>' + (a.weaknesses.length ? a.weaknesses.map(function (x) {
+        return esc(x.name) + ' — متوسط ' + fmt(x.avg) + ' من 5';
+      }).join('<br>') : 'لا توجد بيانات كافية.') + '</td></tr>' +
+      '</tbody></table>';
+
+    var qs = a.qs.map(function (q, i) {
+      var rec = a.perQ[q.id];
+      var rows = '';
+      var tag = q.axis ? ' <span class="pd-tag">' + esc(q.axis) + '</span>' : '';
+      var head = '<div class="pd-qtext">' + (i + 1) + '. ' + esc(q.text || '') + tag + '</div>';
+      if (q.type === 'scale') {
+        rows = [1, 2, 3, 4, 5].map(function (n) {
+          var c = rec.counts[n] || 0;
+          var pct = rec.nums.length ? (c / rec.nums.length) * 100 : 0;
+          return '<tr><td>' + n + '</td><td>' + c + '</td><td>' + fmt(pct, 1) + '%</td></tr>';
+        }).join('');
+        return '<div class="pd-q">' + head +
+          '<div class="pd-meta">المتوسط: ' + (rec.avg !== undefined ? fmt(rec.avg) : '—') + ' من 5 — عدد الإجابات: ' + rec.nums.length + '</div>' +
+          '<table class="pd-tbl pd-small"><thead><tr><th>الدرجة</th><th>التكرار</th><th>النسبة</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+      }
+      if (q.type === 'choice' || q.type === 'yesno') {
+        var total = 0;
+        for (var k in rec.counts) total += rec.counts[k];
+        var keys = q.type === 'yesno' ? ['نعم', 'لا'] : Object.keys(rec.counts);
+        rows = keys.map(function (key) {
+          var c = rec.counts[key] || 0;
+          return '<tr><td>' + esc(key) + '</td><td>' + c + '</td><td>' + fmt(total ? (c / total) * 100 : 0, 1) + '%</td></tr>';
+        }).join('');
+        return '<div class="pd-q">' + head +
+          '<div class="pd-meta">عدد الإجابات: ' + total + '</div>' +
+          '<table class="pd-tbl pd-small"><thead><tr><th>الخيار</th><th>التكرار</th><th>النسبة</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+      }
+      return '<div class="pd-q">' + head +
+        '<div class="pd-meta">إجابات نصية: ' + rec.texts.length + '</div></div>';
+    }).join('');
+
+    return docHead(survey.title, stdName + ' — النتائج والتحليل') + kpis + axis + sw +
+      '<h2 class="pd-h2">تفصيل الأسئلة</h2>' + (qs || '<p class="pd-empty">لا توجد أسئلة.</p>') +
+      '<div class="pd-foot">' + DOC_UNIT + ' — ' + DOC_COLLEGE + '</div>';
+  }
+
+  function pdHost() {
+    var host = document.getElementById('print-doc');
+    if (!host) { host = document.createElement('div'); host.id = 'print-doc'; document.body.appendChild(host); }
+    return host;
+  }
+
+  function printDoc(html) {
+    var host = pdHost();
+    host.innerHTML = '<div class="pd-page">' + html + '</div>';
+    document.body.classList.add('printing');
+    setTimeout(function () {
+      try { window.print(); } catch (e) { toast('تعذر فتح نافذة الطباعة'); }
+      setTimeout(function () {
+        document.body.classList.remove('printing');
+        host.innerHTML = '';
+      }, 600);
+    }, 80);
+  }
+
+  async function renderPdfUri(html) {
+    var host = pdHost();
+    host.innerHTML = '<div class="pd-page">' + html + '</div>';
+    await new Promise(function (r) { setTimeout(r, 200); });
+    var canvas = await window.html2canvas(host.firstChild, { scale: 2, backgroundColor: '#ffffff', useCORS: true, logging: false });
+    var pdf = new window.jspdf.jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
+    var pw = 210, ph = 297;
+    var imgW = pw, imgH = canvas.height * pw / canvas.width;
+    var img = canvas.toDataURL('image/jpeg', 0.92);
+    var y = 0;
+    while (y < imgH - 1) {
+      pdf.addImage(img, 'JPEG', 0, -y, imgW, imgH);
+      y += ph;
+      if (y < imgH - 1) pdf.addPage();
+    }
+    host.innerHTML = '';
+    return pdf.output('datauristring');
+  }
+
+  async function downloadPdf(html, filename) {
+    if (!window.html2canvas || !window.jspdf) { toast('أداة PDF لم تُحمَّل — استخدم الطباعة'); return; }
+    toast('جارٍ تجهيز الملف…', 'ok');
+    try {
+      var uri = await renderPdfUri(html);
+      var aEl = document.createElement('a');
+      aEl.href = uri;
+      aEl.download = filename;
+      document.body.appendChild(aEl); aEl.click(); document.body.removeChild(aEl);
+      toast('تم تنزيل ملف PDF', 'ok');
+    } catch (e) {
+      toast('تعذر إنشاء الملف: ' + e.message);
+    }
+  }
+
+  function safeName(s) { return String(s || 'استبيان').replace(/[\\/:*?"<>|]/g, '-').slice(0, 60); }
+
+  function currentFormSurvey() {
+    var t = document.getElementById('sv-title');
+    var d = document.getElementById('sv-desc');
+    return {
+      title: (t && t.value) || editorMeta.title || '',
+      description: (d && d.value) || '',
+      questions: editorQs || []
+    };
+  }
+
+  function currentStdName() {
+    var sel = document.getElementById('sv-standard');
+    var sid = (sel && !sel.disabled) ? sel.value : (editorMeta.standard_id || (staff && staff.standard_id));
+    var s = (cache.standards || []).filter(function (x) { return x.id === sid; })[0];
+    return s ? s.code + ' — ' + s.name : '';
   }
 
   /* ---------------- standards ---------------- */

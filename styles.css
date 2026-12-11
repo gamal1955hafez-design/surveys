@@ -303,6 +303,7 @@ table.data tr:hover td { background: #fafcfe; }
 /* ---------- misc ---------- */
 .spinner { display: inline-block; width: 18px; height: 18px; border: 2px solid rgba(255,255,255,.4); border-top-color: #fff; border-radius: 50%; animation: spin .7s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+.tick { width: 64px; height: 64px; border-radius: 50%; background: #e3f5ee; color: var(--ok); display: grid; place-items: center; font-size: 2rem; margin: 0 auto 16px; }
 .loading-page { display: grid; place-items: center; min-height: 60vh; color: var(--muted); }
 .copy-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .copy-row input { flex: 1 1 260px; font-size: .82rem; direction: ltr; }

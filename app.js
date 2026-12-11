@@ -308,7 +308,7 @@
         kpi('الاستبيانات', surveys.length, 'في نطاق صلاحيتك') +
         kpi('المنشورة', liveCount, 'متاحة للمشاركين الآن') +
         kpi('إجمالي الاستجابات', totalResp, 'على كل الاستبيانات') +
-        kpi('المعايير', standards.length, 'يمكن إضافة المزيد') +
+        kpi('المعايير', staff.role === 'standard' ? 1 : standards.length, staff.role === 'standard' ? 'المعيار المسؤول عنه' : 'يمكن إضافة المزيد') +
       '</div>';
 
     var rows = surveys.map(function (s) {

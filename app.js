@@ -800,7 +800,7 @@
 
   function docHead(title, sub) {
     var d = '';
-    try { d = new Date().toLocaleDateString('ar-EG', { dateStyle: 'long' }); } catch (e) { d = ''; }
+    try { d = new Date().toLocaleDateString('ar-EG-u-nu-latn', { dateStyle: 'long' }); } catch (e) { d = ''; }
     return '<div class="pd-head">' +
       '<div class="pd-unit">' + DOC_UNIT + '</div>' +
       '<div class="pd-college">' + DOC_COLLEGE + '</div>' +

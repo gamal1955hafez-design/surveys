@@ -1,0 +1,1022 @@
+/* ============================================================
+   منصة الاستبيانات الإلكترونية — وحدة ضمان الجودة
+   واجهة تعمل على GitHub Pages مع قاعدة بيانات Supabase
+   ============================================================ */
+(function () {
+  'use strict';
+
+  var SB_URL = 'https://qsaygcxbxpznyylhmdou.supabase.co';
+  var SB_KEY = 'sb_publishable_6VuUvs-uAh1dORIwG9-5zg_hvZiLcgw';
+  var SESSION_KEY = 'sv_session_v1';
+
+  var ROLES = {
+    super: { label: 'مدير وحدة الاستبيانات', cls: 'role-super' },
+    quality: { label: 'مدير الجودة', cls: 'role-quality' },
+    standard: { label: 'رئيس معيار', cls: 'role-standard' }
+  };
+  var Q_TYPES = [
+    { v: 'scale', t: 'مقياس 1 - 5' },
+    { v: 'choice', t: 'اختيار من متعدد' },
+    { v: 'yesno', t: 'نعم / لا' },
+    { v: 'text', t: 'إجابة نصية' }
+  ];
+  var SCALE_LABELS = ['لا أوافق بشدة', 'لا أوافق', 'محايد', 'أوافق', 'أوافق بشدة'];
+  var STATUS_LABEL = { draft: 'مسودة', live: 'منشور', closed: 'مغلق' };
+
+  /* ---------------- utilities ---------------- */
+  function esc(s) {
+    return String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function qid() { return 'q' + Math.random().toString(36).slice(2, 8); }
+  function fmt(n, d) { return (Math.round(Number(n) * Math.pow(10, d || 2)) / Math.pow(10, d || 2)).toFixed(d || 2); }
+  function fmtDate(iso) {
+    if (!iso) return '—';
+    try { return new Date(iso).toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' }); }
+    catch (e) { return iso; }
+  }
+  function app() { return document.getElementById('app'); }
+  function roleLabel(r) { return (ROLES[r] || {}).label || r; }
+  function roleCls(r) { return (ROLES[r] || {}).cls || ''; }
+  function toast(msg, kind) {
+    var box = document.getElementById('toast');
+    if (!box) return;
+    box.className = 'alert ' + (kind === 'ok' ? 'ok' : '');
+    box.textContent = msg;
+    box.style.display = 'block';
+    setTimeout(function () { box.style.display = 'none'; }, 4000);
+  }
+
+  /* ---------------- session & API ---------------- */
+  var session = null;
+  try { session = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch (e) { session = null; }
+  var staff = null;
+  var cache = { standards: [] };
+
+  function jwtSub() {
+    try {
+      var p = session.access_token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+      var bin = atob(p);
+      var json = decodeURIComponent(bin.split('').map(function (c) {
+        return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
+      }).join(''));
+      return JSON.parse(json).sub || null;
+    } catch (e) { return null; }
+  }
+
+  function setSession(s) {
+    session = s;
+    try {
+      if (s) localStorage.setItem(SESSION_KEY, JSON.stringify(s));
+      else localStorage.removeItem(SESSION_KEY);
+    } catch (e) { /* ignore */ }
+  }
+
+  async function token() {
+    if (!session) return null;
+    if (session.expires_at && Date.now() < session.expires_at - 30000) return session.access_token;
+    try {
+      var res = await fetch(SB_URL + '/auth/v1/token?grant_type=refresh_token', {
+        method: 'POST',
+        headers: { apikey: SB_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: session.refresh_token })
+      });
+      if (!res.ok) { setSession(null); return null; }
+      var d = await res.json();
+      session.access_token = d.access_token;
+      session.refresh_token = d.refresh_token;
+      session.expires_at = Date.now() + ((d.expires_in || 3600) * 1000);
+      setSession(session);
+      return session.access_token;
+    } catch (e) { setSession(null); return null; }
+  }
+
+  async function rest(path, opts) {
+    opts = opts || {};
+    var headers = { apikey: SB_KEY, 'Content-Type': 'application/json' };
+    if (opts.prefer) headers.Prefer = opts.prefer;
+    if (!opts.anon) {
+      var t = await token();
+      if (t) headers.Authorization = 'Bearer ' + t;
+    }
+    var res = await fetch(SB_URL + '/rest/v1/' + path, {
+      method: opts.method || 'GET',
+      headers: headers,
+      body: opts.body ? JSON.stringify(opts.body) : undefined
+    });
+    var text = await res.text();
+    var data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
+    if (!res.ok) {
+      var msg = (data && (data.message || data.error_description || data.hint)) || ('خطأ ' + res.status);
+      throw new Error(msg);
+    }
+    return data;
+  }
+
+  async function login(username, password) {
+    var email = await rest('rpc/sv_login_email', { method: 'POST', body: { p_username: username }, anon: true });
+    if (!email) throw new Error('اسم المستخدم غير موجود');
+    var res = await fetch(SB_URL + '/auth/v1/token?grant_type=password', {
+      method: 'POST',
+      headers: { apikey: SB_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email, password: password })
+    });
+    var d = await res.json().catch(function () { return {}; });
+    if (!res.ok) throw new Error('كلمة المرور غير صحيحة');
+    setSession({
+      access_token: d.access_token,
+      refresh_token: d.refresh_token,
+      expires_at: Date.now() + ((d.expires_in || 3600) * 1000)
+    });
+    var rows = await rest('sv_staff?select=id,username,display_name,role,standard_id&id=eq.' + d.user.id);
+    if (!rows || !rows.length) { setSession(null); throw new Error('الحساب غير مربوط بفريق وحدة الاستبيانات'); }
+    staff = rows[0];
+    return staff;
+  }
+
+  async function logout() {
+    try {
+      var t = await token();
+      if (t) {
+        await fetch(SB_URL + '/auth/v1/logout', {
+          method: 'POST', headers: { apikey: SB_KEY, Authorization: 'Bearer ' + t }
+        });
+      }
+    } catch (e) { /* ignore */ }
+    setSession(null); staff = null; location.hash = '/login';
+  }
+
+  /* ---------------- shared bits ---------------- */
+  function loading(txt) {
+    app().innerHTML = '<div class="loading-page">' + esc(txt || 'جارٍ التحميل…') + '</div>';
+  }
+
+  function topbar() {
+    var name = staff ? (staff.display_name || staff.username) : '';
+    return '' +
+      '<header class="topbar"><div class="topbar-inner">' +
+        '<div class="brand">' +
+          '<div class="brand-mark">إ</div>' +
+          '<div class="brand-text">' +
+            '<div class="brand-title">منصة الاستبيانات الإلكترونية</div>' +
+            '<div class="brand-sub">وحدة ضمان الجودة — أ.د إيمان جمال حافظ</div>' +
+          '</div>' +
+        '</div>' +
+        (staff ? '<div class="userbox">' +
+          '<span class="user-name">' + esc(name) + '</span>' +
+          '<span class="badge ' + roleCls(staff.role) + '">' + esc(roleLabel(staff.role)) + '</span>' +
+          '<button class="btn sm ghost" id="btn-logout">خروج</button>' +
+        '</div>' : '') +
+      '</div></header>';
+  }
+
+  function nav(active) {
+    var items = [
+      { k: 'dashboard', h: '#/', t: 'لوحة التحكم' },
+      { k: 'surveys', h: '#/surveys', t: 'الاستبيانات' }
+    ];
+    if (staff && staff.role === 'super') {
+      items.push({ k: 'standards', h: '#/standards', t: 'المعايير' });
+      items.push({ k: 'staff', h: '#/staff', t: 'فريق العمل' });
+    } else {
+      items.push({ k: 'standards', h: '#/standards', t: 'المعايير' });
+    }
+    return '<nav class="nav"><div class="nav-inner">' +
+      items.map(function (i) {
+        return '<a href="' + i.h + '" class="' + (i.k === active ? 'active' : '') + '">' + esc(i.t) + '</a>';
+      }).join('') + '</div></nav>';
+  }
+
+  function shell(active, inner) {
+    app().innerHTML = topbar() + nav(active) + '<div class="wrap"><div id="toast" class="alert" style="display:none"></div>' + inner + '</div>';
+    var b = document.getElementById('btn-logout');
+    if (b) b.onclick = function () { logout(); };
+  }
+
+  function copyText(txt, okMsg) {
+    function done() { toast(okMsg || 'تم النسخ', 'ok'); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(done, function () { window.prompt('انسخ الرابط:', txt); });
+    } else {
+      window.prompt('انسخ الرابط:', txt);
+    }
+  }
+
+  function surveyLink(id) {
+    return location.origin + location.pathname + '#/s/' + id;
+  }
+
+  /* ---------------- login view ---------------- */
+  function renderLogin(msg) {
+    app().innerHTML = '' +
+      '<div class="login-wrap"><div class="login-card">' +
+        '<div class="login-head">' +
+          '<div class="brand-mark">إ</div>' +
+          '<h1>منصة الاستبيانات الإلكترونية</h1>' +
+          '<p>وحدة ضمان الجودة — أ.د إيمان جمال حافظ</p>' +
+        '</div>' +
+        '<div id="login-err" class="alert" style="display:none"></div>' +
+        '<form id="login-form">' +
+          '<label class="field"><span class="lbl">اسم المستخدم</span>' +
+            '<input type="text" id="lg-user" autocomplete="username" placeholder="مثال: eman" required></label>' +
+          '<label class="field"><span class="lbl">كلمة المرور</span>' +
+            '<input type="password" id="lg-pass" autocomplete="current-password" required></label>' +
+          '<button class="btn gold block" type="submit" id="lg-btn">دخول</button>' +
+        '</form>' +
+        '<p class="hint" style="margin-top:16px;text-align:center">' +
+          'الدخول مخصص لفريق وحدة ضمان الجودة. للمشاركة في استبيان لا تحتاج إلى حساب.' +
+        '</p>' +
+      '</div></div>';
+
+    var err = document.getElementById('login-err');
+    if (msg) { err.textContent = msg; err.style.display = 'block'; }
+
+    document.getElementById('login-form').onsubmit = async function (ev) {
+      ev.preventDefault();
+      var btn = document.getElementById('lg-btn');
+      var u = document.getElementById('lg-user').value.trim();
+      var p = document.getElementById('lg-pass').value;
+      err.style.display = 'none';
+      btn.disabled = true; btn.textContent = 'جارٍ الدخول…';
+      try {
+        await login(u, p);
+        location.hash = '/';
+      } catch (e) {
+        err.textContent = e.message || 'تعذر الدخول';
+        err.style.display = 'block';
+        btn.disabled = false; btn.textContent = 'دخول';
+      }
+    };
+  }
+
+  /* ---------------- dashboard ---------------- */
+  async function fetchSurveys() {
+    return await rest('sv_surveys?select=id,title,status,standard_id,updated_at,created_at,questions,' +
+      'sv_standards(name,code),sv_responses(count)&order=updated_at.desc');
+  }
+
+  async function renderDashboard() {
+    loading();
+    var surveys, standards;
+    try {
+      surveys = await fetchSurveys();
+      standards = await rest('sv_standards?select=id,code,name&order=sort_order.asc');
+      cache.standards = standards || [];
+    } catch (e) {
+      shell('dashboard', '<div class="card"><p class="alert">تعذر تحميل البيانات: ' + esc(e.message) + '</p></div>');
+      return;
+    }
+    var totalResp = surveys.reduce(function (a, s) {
+      var c = (s.sv_responses && s.sv_responses[0] && s.sv_responses[0].count) || 0;
+      return a + c;
+    }, 0);
+    var liveCount = surveys.filter(function (s) { return s.status === 'live'; }).length;
+
+    var kpis = '' +
+      '<div class="grid cols-4">' +
+        kpi('الاستبيانات', surveys.length, 'في نطاق صلاحيتك') +
+        kpi('المنشورة', liveCount, 'متاحة للمشاركين الآن') +
+        kpi('إجمالي الاستجابات', totalResp, 'على كل الاستبيانات') +
+        kpi('المعايير', standards.length, 'يمكن إضافة المزيد') +
+      '</div>';
+
+    var rows = surveys.map(function (s) {
+      var c = (s.sv_responses && s.sv_responses[0] && s.sv_responses[0].count) || 0;
+      var std = s.sv_standards ? (s.sv_standards.code + ' — ' + s.sv_standards.name) : '—';
+      return '<tr>' +
+        '<td data-label="الاستبيان"><div class="cell-title">' + esc(s.title) + '</div>' +
+          '<div class="cell-sub">' + esc(std) + '</div></td>' +
+        '<td data-label="الحالة"><span class="pill ' + esc(s.status) + '">' + esc(STATUS_LABEL[s.status] || s.status) + '</span></td>' +
+        '<td data-label="الأسئلة">' + ((s.questions || []).length) + '</td>' +
+        '<td data-label="الاستجابات">' + c + '</td>' +
+        '<td data-label="آخر تحديث">' + esc(fmtDate(s.updated_at)) + '</td>' +
+        '<td data-label="إجراءات"><div class="btn-row">' +
+          '<a class="btn sm" href="#/survey/' + s.id + '">النتائج والتحليل</a>' +
+          '<a class="btn sm ghost" href="#/survey/' + s.id + '/edit">تعديل</a>' +
+          (s.status === 'live' ? '<button class="btn sm ghost" data-copy="' + s.id + '">رابط المشاركة</button>' : '') +
+        '</div></td>' +
+      '</tr>';
+    }).join('');
+
+    var body = '' +
+      '<div class="page-head">' +
+        '<div><h1>أهلاً، ' + esc(staff.display_name || staff.username) + '</h1>' +
+        '<div class="sub">' + esc(roleLabel(staff.role)) +
+          (staff.role === 'standard' && cache.standards.length ? ' — ' + esc(standardName(staff.standard_id)) : '') +
+        '</div></div>' +
+        '<a class="btn gold" href="#/new">+ استبيان جديد</a>' +
+      '</div>' +
+      kpis +
+      '<div class="card">' +
+        '<h2>الاستبيانات</h2>' +
+        (surveys.length ? '<div class="table-wrap"><table class="data"><thead><tr>' +
+          '<th>الاستبيان</th><th>الحالة</th><th>الأسئلة</th><th>الاستجابات</th><th>آخر تحديث</th><th>إجراءات</th>' +
+          '</tr></thead><tbody>' + rows + '</tbody></table></div>'
+          : '<div class="empty"><h3>لا توجد استبيانات بعد</h3><p>ابدأ بإنشاء استبيان جديد وحدد المعيار التابع له.</p><a class="btn gold" href="#/new">+ استبيان جديد</a></div>') +
+      '</div>';
+
+    shell('dashboard', body);
+    Array.prototype.forEach.call(document.querySelectorAll('[data-copy]'), function (b) {
+      b.onclick = function () { copyText(surveyLink(b.getAttribute('data-copy')), 'تم نسخ رابط المشاركة'); };
+    });
+  }
+
+  function kpi(label, value, note) {
+    return '<div class="card tight kpi"><div class="kpi-label">' + esc(label) + '</div>' +
+      '<div class="kpi-value">' + esc(value) + '</div><div class="kpi-note">' + esc(note) + '</div></div>';
+  }
+
+  function standardName(id) {
+    var s = (cache.standards || []).filter(function (x) { return x.id === id; })[0];
+    return s ? s.name : '';
+  }
+
+  /* ---------------- surveys list ---------------- */
+  async function renderSurveys() { return renderDashboard(); }
+
+  /* ---------------- survey editor ---------------- */
+  var editorQs = [];
+  var editorMeta = null;
+
+  async function renderEditor(id) {
+    loading();
+    var survey = null;
+    try {
+      cache.standards = await rest('sv_standards?select=id,code,name&order=sort_order.asc') || [];
+      if (id) {
+        var rows = await rest('sv_surveys?select=*&id=eq.' + id);
+        if (!rows || !rows.length) throw new Error('الاستبيان غير موجود أو خارج صلاحيتك');
+        survey = rows[0];
+      }
+    } catch (e) {
+      shell('surveys', '<div class="card"><p class="alert">' + esc(e.message) + '</p></div>');
+      return;
+    }
+    if (!cache.standards.length) {
+      shell('surveys', '<div class="card"><p class="alert">لا توجد معايير بعد. أضف معياراً أولاً من صفحة «المعايير».</p><a class="btn" href="#/standards">إدارة المعايير</a></div>');
+      return;
+    }
+    editorQs = survey && Array.isArray(survey.questions) ? JSON.parse(JSON.stringify(survey.questions)) : [];
+    editorMeta = survey || { id: null, title: '', description: '', status: 'draft', standard_id: staff.standard_id || cache.standards[0].id };
+
+    var stdOpts = cache.standards.map(function (s) {
+      return '<option value="' + s.id + '"' + (editorMeta.standard_id === s.id ? ' selected' : '') + '>' +
+        esc(s.code + ' — ' + s.name) + '</option>';
+    }).join('');
+    var lockStd = staff.role === 'standard';
+
+    var body = '' +
+      '<div class="page-head"><div><h1>' + (id ? 'تعديل الاستبيان' : 'استبيان جديد') + '</h1>' +
+      '<div class="sub">اكتب الأسئلة أو استوردها من قائمة جاهزة، ثم انشر الاستبيان ليصبح متاحاً للمشاركين.</div></div>' +
+      '<a class="btn ghost" href="#/">رجوع</a></div>' +
+      '<div class="card">' +
+        '<div class="grid cols-2">' +
+          '<label class="field"><span class="lbl">عنوان الاستبيان *</span>' +
+            '<input type="text" id="sv-title" value="' + esc(editorMeta.title) + '" placeholder="مثال: استبيان تقييم المعيار الأول"></label>' +
+          '<label class="field"><span class="lbl">المعيار *</span>' +
+            '<select id="sv-standard"' + (lockStd ? ' disabled' : '') + '>' + stdOpts + '</select>' +
+            (lockStd ? '<div class="hint">رئيس المعيار يرفع استبيانات معياره فقط.</div>' : '') + '</label>' +
+        '</div>' +
+        '<label class="field"><span class="lbl">وصف مختصر</span>' +
+          '<textarea id="sv-desc" placeholder="جملة تعريفية تظهر للمشارك أعلى الاستبيان">' + esc(editorMeta.description || '') + '</textarea></label>' +
+        '<label class="field" style="max-width:260px"><span class="lbl">حالة الاستبيان</span>' +
+          '<select id="sv-status">' +
+            '<option value="draft"' + (editorMeta.status === 'draft' ? ' selected' : '') + '>مسودة (غير متاح للمشاركة)</option>' +
+            '<option value="live"' + (editorMeta.status === 'live' ? ' selected' : '') + '>منشور (متاح للمشاركة)</option>' +
+            '<option value="closed"' + (editorMeta.status === 'closed' ? ' selected' : '') + '>مغلق</option>' +
+          '</select></label>' +
+      '</div>' +
+      '<div class="card">' +
+        '<div class="page-head" style="margin-bottom:12px"><h2 style="margin:0">أسئلة الاستبيان</h2>' +
+          '<div class="btn-row">' +
+            '<button class="btn sm ghost" id="btn-import">استيراد أسئلة (JSON)</button>' +
+            '<button class="btn sm" id="btn-add-q">+ إضافة سؤال</button>' +
+          '</div></div>' +
+        '<div id="q-list"></div>' +
+        '<div id="import-box" style="display:none;margin-top:14px">' +
+          '<label class="field"><span class="lbl">الصق مصفوفة الأسئلة (JSON)</span>' +
+          '<textarea id="import-json" class="mono" placeholder=\'[{"type":"scale","axis":"محور 1","text":"نص السؤال"}]\'></textarea></label>' +
+          '<div class="btn-row"><button class="btn sm" id="btn-import-go">استيراد</button>' +
+          '<button class="btn sm ghost" id="btn-import-cancel">إلغاء</button></div>' +
+          '<div class="hint">النوع: scale أو choice أو yesno أو text. للاختيار من متعدد أضف "options": ["أ","ب"].</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="btn-row" style="position:sticky;bottom:12px;background:var(--bg);padding:10px 0">' +
+        '<button class="btn gold" id="btn-save">حفظ الاستبيان</button>' +
+        (id ? '<a class="btn ghost" href="#/survey/' + id + '">النتائج والتحليل</a>' : '') +
+        (id ? '<button class="btn danger" id="btn-del">حذف الاستبيان</button>' : '') +
+      '</div>';
+
+    shell('surveys', body);
+    drawQuestions();
+
+    document.getElementById('btn-add-q').onclick = function () {
+      editorQs.push({ id: qid(), type: 'scale', axis: editorQs.length ? (editorQs[editorQs.length - 1].axis || '') : '', text: '', required: true });
+      drawQuestions();
+    };
+    document.getElementById('btn-import').onclick = function () {
+      var box = document.getElementById('import-box');
+      box.style.display = box.style.display === 'none' ? 'block' : 'none';
+    };
+    document.getElementById('btn-import-cancel').onclick = function () {
+      document.getElementById('import-box').style.display = 'none';
+    };
+    document.getElementById('btn-import-go').onclick = function () {
+      try {
+        var arr = JSON.parse(document.getElementById('import-json').value);
+        if (!Array.isArray(arr)) throw new Error('الصيغة يجب أن تكون مصفوفة');
+        arr.forEach(function (q) {
+          editorQs.push({
+            id: qid(),
+            type: Q_TYPES.some(function (t) { return t.v === q.type; }) ? q.type : 'scale',
+            axis: q.axis || '',
+            text: q.text || '',
+            options: Array.isArray(q.options) ? q.options : undefined,
+            required: q.required !== false
+          });
+        });
+        document.getElementById('import-box').style.display = 'none';
+        document.getElementById('import-json').value = '';
+        drawQuestions();
+        toast('تم استيراد ' + arr.length + ' سؤالاً', 'ok');
+      } catch (e) {
+        toast('تعذر الاستيراد: ' + e.message);
+      }
+    };
+    document.getElementById('btn-save').onclick = saveSurvey;
+    var del = document.getElementById('btn-del');
+    if (del) del.onclick = deleteSurvey;
+  }
+
+  function drawQuestions() {
+    var host = document.getElementById('q-list');
+    if (!host) return;
+    if (!editorQs.length) {
+      host.innerHTML = '<div class="empty"><h3>لا توجد أسئلة بعد</h3><p>أضف سؤالاً أو استورد قائمة أسئلة جاهزة.</p></div>';
+      return;
+    }
+    var axes = {};
+    editorQs.forEach(function (q) { if (q.axis) axes[q.axis] = 1; });
+    var axisList = Object.keys(axes).map(function (a) { return '<option value="' + esc(a) + '"></option>'; }).join('');
+
+    host.innerHTML = editorQs.map(function (q, i) {
+      var typeOpts = Q_TYPES.map(function (t) {
+        return '<option value="' + t.v + '"' + (q.type === t.v ? ' selected' : '') + '>' + esc(t.t) + '</option>';
+      }).join('');
+      return '<div class="q-card" data-qi="' + i + '">' +
+        '<div class="q-head"><div class="q-num">' + (i + 1) + '</div>' +
+          '<div class="q-tools">' +
+            '<button class="icon-btn" data-move="up" title="أعلى">↑</button>' +
+            '<button class="icon-btn" data-move="down" title="أسفل">↓</button>' +
+            '<button class="icon-btn" data-del="1" title="حذف">✕</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="q-grid">' +
+          '<label class="field full" style="margin-bottom:0"><span class="lbl">نص السؤال</span>' +
+            '<input type="text" data-f="text" value="' + esc(q.text) + '"></label>' +
+          '<label class="field" style="margin-bottom:0"><span class="lbl">نوع السؤال</span>' +
+            '<select data-f="type">' + typeOpts + '</select></label>' +
+          '<label class="field" style="margin-bottom:0"><span class="lbl">المحور</span>' +
+            '<input type="text" data-f="axis" list="axes-list" value="' + esc(q.axis || '') + '"></label>' +
+          (q.type === 'choice' ?
+            '<label class="field full" style="margin-bottom:0"><span class="lbl">الخيارات (كل خيار في سطر)</span>' +
+              '<textarea data-f="options" class="mono">' + esc((q.options || []).join('\n')) + '</textarea></label>' : '') +
+          '<label class="field full" style="margin-bottom:0;display:flex;align-items:center;gap:8px">' +
+            '<input type="checkbox" data-f="required" style="width:auto"' + (q.required ? ' checked' : '') + '>' +
+            '<span class="lbl" style="margin:0">سؤال مطلوب</span></label>' +
+        '</div>' +
+      '</div>';
+    }).join('') + '<datalist id="axes-list">' + axisList + '</datalist>';
+
+    Array.prototype.forEach.call(host.querySelectorAll('[data-qi]'), function (card) {
+      var i = Number(card.getAttribute('data-qi'));
+      Array.prototype.forEach.call(card.querySelectorAll('[data-f]'), function (inp) {
+        var f = inp.getAttribute('data-f');
+        var handler = function () {
+          if (f === 'required') editorQs[i].required = inp.checked;
+          else if (f === 'options') editorQs[i].options = inp.value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
+          else editorQs[i][f] = inp.value;
+          if (f === 'type') drawQuestions();
+        };
+        inp.addEventListener('change', handler);
+        if (inp.type !== 'checkbox' && f !== 'type') inp.addEventListener('input', handler);
+      });
+      var delBtn = card.querySelector('[data-del]');
+      if (delBtn) delBtn.onclick = function () { editorQs.splice(i, 1); drawQuestions(); };
+      Array.prototype.forEach.call(card.querySelectorAll('[data-move]'), function (b) {
+        b.onclick = function () {
+          var dir = b.getAttribute('data-move');
+          var j = dir === 'up' ? i - 1 : i + 1;
+          if (j < 0 || j >= editorQs.length) return;
+          var tmp = editorQs[i]; editorQs[i] = editorQs[j]; editorQs[j] = tmp;
+          drawQuestions();
+        };
+      });
+    });
+  }
+
+  async function saveSurvey() {
+    var title = document.getElementById('sv-title').value.trim();
+    var desc = document.getElementById('sv-desc').value.trim();
+    var status = document.getElementById('sv-status').value;
+    var stdEl = document.getElementById('sv-standard');
+    var stdId = staff.role === 'standard' ? staff.standard_id : stdEl.value;
+    if (!title) { toast('اكتب عنوان الاستبيان'); return; }
+    if (!editorQs.length) { toast('أضف سؤالاً واحداً على الأقل'); return; }
+    var bad = editorQs.filter(function (q) { return !q.text || !q.text.trim(); });
+    if (bad.length) { toast('هناك سؤال بدون نص'); return; }
+    if (!stdId) { toast('حدد المعيار'); return; }
+
+    var payload = {
+      title: title, description: desc, status: status, standard_id: stdId,
+      questions: editorQs.map(function (q) {
+        return {
+          id: q.id || qid(), type: q.type, axis: q.axis || '', text: q.text.trim(),
+          options: q.type === 'choice' ? (q.options || []) : undefined,
+          required: !!q.required
+        };
+      }),
+      updated_at: new Date().toISOString()
+    };
+    var btn = document.getElementById('btn-save');
+    btn.disabled = true; btn.textContent = 'جارٍ الحفظ…';
+    try {
+      if (editorMeta.id) {
+        await rest('sv_surveys?id=eq.' + editorMeta.id, { method: 'PATCH', body: payload, prefer: 'return=minimal' });
+        toast('تم حفظ التعديلات', 'ok');
+        location.hash = '/survey/' + editorMeta.id;
+      } else {
+        payload.created_by = staff.id;
+        var rows = await rest('sv_surveys', { method: 'POST', body: payload, prefer: 'return=representation' });
+        toast('تم إنشاء الاستبيان', 'ok');
+        location.hash = '/survey/' + rows[0].id;
+      }
+    } catch (e) {
+      toast('تعذر الحفظ: ' + e.message);
+      btn.disabled = false; btn.textContent = 'حفظ الاستبيان';
+    }
+  }
+
+  async function deleteSurvey() {
+    if (!confirm('سيتم حذف الاستبيان وكل استجاباته نهائياً. هل تريد المتابعة؟')) return;
+    try {
+      await rest('sv_surveys?id=eq.' + editorMeta.id, { method: 'DELETE', prefer: 'return=minimal' });
+      location.hash = '/';
+    } catch (e) { toast('تعذر الحذف: ' + e.message); }
+  }
+
+  /* ---------------- analysis ---------------- */
+  function analyze(survey, responses) {
+    var qs = survey.questions || [];
+    var out = { qs: qs, n: responses.length, perQ: {}, axes: [], overall: null, strengths: [], weaknesses: [] };
+    var axisAcc = {};
+    qs.forEach(function (q) {
+      out.perQ[q.id] = { q: q, nums: [], counts: {}, texts: [], axis: q.axis || 'بدون محور' };
+    });
+    responses.forEach(function (r) {
+      var a = r.answers || {};
+      qs.forEach(function (q) {
+        var v = a[q.id];
+        if (v === undefined || v === null || v === '') return;
+        var rec = out.perQ[q.id];
+        if (q.type === 'scale') {
+          var num = Number(v);
+          if (!isNaN(num)) { rec.nums.push(num); rec.counts[num] = (rec.counts[num] || 0) + 1; }
+        } else if (q.type === 'yesno') {
+          var k = (v === true || v === 'yes' || v === 'نعم') ? 'نعم' : 'لا';
+          rec.counts[k] = (rec.counts[k] || 0) + 1;
+        } else if (q.type === 'choice') {
+          rec.counts[v] = (rec.counts[v] || 0) + 1;
+        } else {
+          rec.texts.push(String(v));
+        }
+      });
+    });
+
+    var allNums = [];
+    qs.forEach(function (q) {
+      var rec = out.perQ[q.id];
+      if (q.type !== 'scale' || !rec.nums.length) return;
+      var avg = rec.nums.reduce(function (a, b) { return a + b; }, 0) / rec.nums.length;
+      rec.avg = avg;
+      allNums = allNums.concat(rec.nums);
+      var ax = rec.axis;
+      if (!axisAcc[ax]) axisAcc[ax] = { name: ax, nums: [], questions: [] };
+      axisAcc[ax].nums = axisAcc[ax].nums.concat(rec.nums);
+      axisAcc[ax].questions.push({ text: q.text, avg: avg });
+    });
+    out.overall = allNums.length ? allNums.reduce(function (a, b) { return a + b; }, 0) / allNums.length : null;
+    out.axes = Object.keys(axisAcc).map(function (k) {
+      var a = axisAcc[k];
+      return { name: k, avg: a.nums.reduce(function (x, y) { return x + y; }, 0) / a.nums.length, count: a.nums.length, questions: a.questions };
+    }).sort(function (a, b) { return b.avg - a.avg; });
+
+    out.strengths = out.axes.filter(function (a) { return a.avg >= 4; });
+    out.weaknesses = out.axes.filter(function (a) { return a.avg < 3.5; });
+    if (!out.strengths.length && out.axes.length) out.strengths = [out.axes[0]];
+    if (!out.weaknesses.length && out.axes.length > 1) out.weaknesses = [out.axes[out.axes.length - 1]];
+    return out;
+  }
+
+  async function renderAnalysis(id) {
+    loading();
+    var survey, responses;
+    try {
+      var rows = await rest('sv_surveys?select=*,sv_standards(name,code)&id=eq.' + id);
+      if (!rows || !rows.length) throw new Error('الاستبيان غير موجود أو خارج صلاحيتك');
+      survey = rows[0];
+      responses = await rest('sv_responses?select=id,answers,submitted_at&survey_id=eq.' + id + '&order=submitted_at.asc');
+    } catch (e) {
+      shell('surveys', '<div class="card"><p class="alert">' + esc(e.message) + '</p><a class="btn" href="#/">رجوع</a></div>');
+      return;
+    }
+    var a = analyze(survey, responses || []);
+    var std = survey.sv_standards ? survey.sv_standards.code + ' — ' + survey.sv_standards.name : '';
+
+    var axisHtml = a.axes.map(function (ax) {
+      var pct = (ax.avg / 5) * 100;
+      var cls = ax.avg >= 4 ? 'gold' : (ax.avg < 3.5 ? 'red' : '');
+      return '<div class="axis-row">' +
+        '<div class="axis-top"><span class="axis-name">' + esc(ax.name) + '</span>' +
+        '<span class="axis-score">' + fmt(ax.avg) + ' / 5</span></div>' +
+        '<div class="bar ' + cls + '"><span style="width:' + pct + '%"></span></div>' +
+        '<div class="hint">' + ax.count + ' إجابة على أسئلة هذا المحور</div>' +
+      '</div>';
+    }).join('') || '<p class="hint">لا توجد أسئلة مقياس بعد.</p>';
+
+    var qHtml = a.qs.map(function (q, i) {
+      var rec = a.perQ[q.id];
+      var inner = '';
+      if (q.type === 'scale') {
+        var max = 0;
+        for (var k in rec.counts) max = Math.max(max, rec.counts[k]);
+        var cols = [1, 2, 3, 4, 5].map(function (n) {
+          var c = rec.counts[n] || 0;
+          var h = max ? Math.max(3, (c / max) * 52) : 3;
+          return '<div class="col"><div class="fill" style="height:' + h + 'px" title="' + c + '"></div>' +
+            '<div class="cap">' + n + '</div></div>';
+        }).join('');
+        inner = '<div class="hint">المتوسط: <strong>' + (rec.avg !== undefined ? fmt(rec.avg) : '—') + '</strong> من 5 — عدد الإجابات: ' + rec.nums.length + '</div>' +
+          '<div class="dist">' + cols + '</div>';
+      } else if (q.type === 'choice' || q.type === 'yesno') {
+        var total = 0;
+        for (var kk in rec.counts) total += rec.counts[kk];
+        var keys = q.type === 'yesno' ? ['نعم', 'لا'] : Object.keys(rec.counts);
+        inner = keys.map(function (key) {
+          var c = rec.counts[key] || 0;
+          var pct = total ? (c / total) * 100 : 0;
+          return '<div style="margin-bottom:8px"><div class="axis-top"><span class="axis-name">' + esc(key) + '</span>' +
+            '<span class="axis-score">' + c + ' (' + fmt(pct, 1) + '%)</span></div>' +
+            '<div class="bar"><span style="width:' + pct + '%"></span></div></div>';
+        }).join('') || '<p class="hint">لا توجد إجابات.</p>';
+      } else {
+        inner = rec.texts.length
+          ? rec.texts.slice(0, 40).map(function (t) { return '<div class="answer-text">' + esc(t) + '</div>'; }).join('')
+          : '<p class="hint">لا توجد إجابات نصية.</p>';
+      }
+      return '<div class="q-block"><div class="q-text">' + (i + 1) + '. ' + esc(q.text) +
+        (q.axis ? ' <span class="tag">' + esc(q.axis) + '</span>' : '') + '</div>' + inner + '</div>';
+    }).join('');
+
+    var swHtml = '<div class="sw">' +
+      '<div class="sw-box strength"><h4>نقاط القوة</h4>' +
+        (a.strengths.length ? '<ul>' + a.strengths.map(function (x) {
+          return '<li>' + esc(x.name) + ' — متوسط ' + fmt(x.avg) + ' من 5</li>';
+        }).join('') + '</ul>' : '<p class="hint">لا توجد بيانات كافية.</p>') +
+      '</div>' +
+      '<div class="sw-box weakness"><h4>نقاط تحتاج تحسيناً</h4>' +
+        (a.weaknesses.length ? '<ul>' + a.weaknesses.map(function (x) {
+          return '<li>' + esc(x.name) + ' — متوسط ' + fmt(x.avg) + ' من 5</li>';
+        }).join('') + '</ul>' : '<p class="hint">لا توجد بيانات كافية.</p>') +
+      '</div>' +
+    '</div>';
+
+    var body = '' +
+      '<div class="page-head no-print">' +
+        '<div><h1>' + esc(survey.title) + '</h1>' +
+          '<div class="sub">' + esc(std) + ' · <span class="pill ' + esc(survey.status) + '">' + esc(STATUS_LABEL[survey.status] || survey.status) + '</span></div></div>' +
+        '<div class="btn-row">' +
+          '<a class="btn ghost" href="#/survey/' + id + '/edit">تعديل</a>' +
+          '<button class="btn ghost" id="btn-export">تصدير Excel</button>' +
+          '<button class="btn ghost" id="btn-print">طباعة / PDF</button>' +
+          '<a class="btn ghost" href="#/">رجوع</a>' +
+        '</div>' +
+      '</div>' +
+      (survey.status === 'live' ?
+        '<div class="card no-print"><h3 style="margin-bottom:10px">رابط المشاركة</h3>' +
+        '<div class="copy-row"><input type="text" readonly value="' + esc(surveyLink(id)) + '" id="share-url">' +
+        '<button class="btn sm" id="btn-copy">نسخ الرابط</button>' +
+        '<a class="btn sm ghost" href="' + esc(surveyLink(id)) + '" target="_blank">فتح</a></div>' +
+        '<div class="hint">يشارك الرابط مع المستهدفين — لا يحتاجون إلى حساب للدخول.</div></div>' : '') +
+      '<div class="grid cols-3">' +
+        kpi('الاستجابات', a.n, 'عدد المشاركات المسجلة') +
+        kpi('عدد الأسئلة', a.qs.length, 'في هذا الاستبيان') +
+        kpi('المتوسط العام', a.overall !== null ? fmt(a.overall) + ' / 5' : '—', 'على أسئلة المقياس') +
+      '</div>' +
+      '<div class="card"><h2>تحليل المحاور</h2>' + axisHtml + '</div>' +
+      '<div class="card"><h2>نقاط القوة والضعف</h2>' + swHtml + '</div>' +
+      '<div class="card"><h2>تفصيل الأسئلة والاستجابات</h2>' + (qHtml || '<p class="hint">لا توجد أسئلة.</p>') + '</div>';
+
+    shell('surveys', body);
+
+    var cp = document.getElementById('btn-copy');
+    if (cp) cp.onclick = function () { copyText(surveyLink(id), 'تم نسخ رابط المشاركة'); };
+    document.getElementById('btn-print').onclick = function () { window.print(); };
+    document.getElementById('btn-export').onclick = function () { exportCsv(survey, responses || []); };
+  }
+
+  function answerText(q, v) {
+    if (v === undefined || v === null || v === '') return '';
+    if (q.type === 'scale') return String(v) + ' / 5';
+    if (q.type === 'yesno') return (v === true || v === 'yes' || v === 'نعم') ? 'نعم' : 'لا';
+    return String(v);
+  }
+
+  function exportCsv(survey, responses) {
+    var qs = survey.questions || [];
+    var head = ['#', 'تاريخ الإرسال'].concat(qs.map(function (q) { return q.text; }));
+    var lines = [head];
+    responses.forEach(function (r, i) {
+      lines.push([i + 1, fmtDate(r.submitted_at)].concat(qs.map(function (q) { return answerText(q, (r.answers || {})[q.id]); })));
+    });
+    var csv = '\ufeff' + lines.map(function (row) {
+      return row.map(function (c) { return '"' + String(c === null || c === undefined ? '' : c).replace(/"/g, '""') + '"'; }).join(',');
+    }).join('\r\n');
+    var blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    var url = URL.createObjectURL(blob);
+    var aEl = document.createElement('a');
+    aEl.href = url;
+    aEl.download = (survey.title || 'survey').replace(/[\\/:*?"<>|]/g, '-') + '.csv';
+    document.body.appendChild(aEl); aEl.click(); document.body.removeChild(aEl);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+  }
+
+  /* ---------------- standards ---------------- */
+  async function renderStandards() {
+    loading();
+    var rows;
+    try { rows = await rest('sv_standards?select=id,code,name,sort_order,sv_surveys(count)&order=sort_order.asc'); }
+    catch (e) { shell('standards', '<div class="card"><p class="alert">' + esc(e.message) + '</p></div>'); return; }
+    cache.standards = rows || [];
+    var canEdit = staff.role === 'super';
+
+    var body = '<div class="page-head"><div><h1>المعايير</h1>' +
+      '<div class="sub">قائمة المعايير التي تُبنى عليها الاستبيانات. تُضاف وتُعدل من هنا دون الحاجة إلى تعديل الموقع.</div></div></div>';
+
+    if (canEdit) {
+      body += '<div class="card"><h2>إضافة معيار</h2><div class="grid cols-3">' +
+        '<label class="field"><span class="lbl">كود المعيار</span><input type="text" id="std-code" placeholder="STD-2"></label>' +
+        '<label class="field"><span class="lbl">اسم المعيار</span><input type="text" id="std-name" placeholder="المعيار الثاني: ..."></label>' +
+        '<div style="display:flex;align-items:flex-end"><button class="btn gold block" id="btn-add-std">إضافة</button></div>' +
+        '</div></div>';
+    }
+
+    body += '<div class="card"><h2>المعايير المسجلة</h2>' +
+      (rows.length ? '<div class="table-wrap"><table class="data"><thead><tr><th>الكود</th><th>الاسم</th><th>عدد الاستبيانات</th>' +
+        (canEdit ? '<th>إجراءات</th>' : '') + '</tr></thead><tbody>' +
+        rows.map(function (s) {
+          var c = (s.sv_surveys && s.sv_surveys[0] && s.sv_surveys[0].count) || 0;
+          return '<tr><td data-label="الكود"><span class="tag">' + esc(s.code) + '</span></td>' +
+            '<td data-label="الاسم"><span class="cell-title">' + esc(s.name) + '</span></td>' +
+            '<td data-label="الاستبيانات">' + c + '</td>' +
+            (canEdit ? '<td data-label="إجراءات"><button class="btn sm danger" data-del-std="' + s.id + '">حذف</button></td>' : '') +
+            '</tr>';
+        }).join('') + '</tbody></table></div>' : '<p class="hint">لا توجد معايير.</p>') + '</div>';
+
+    shell('standards', body);
+
+    if (canEdit) {
+      document.getElementById('btn-add-std').onclick = async function () {
+        var code = document.getElementById('std-code').value.trim();
+        var name = document.getElementById('std-name').value.trim();
+        if (!code || !name) { toast('اكتب كود المعيار واسمه'); return; }
+        try {
+          await rest('sv_standards', { method: 'POST', body: { code: code, name: name, sort_order: 100 }, prefer: 'return=minimal' });
+          toast('تمت إضافة المعيار', 'ok');
+          renderStandards();
+        } catch (e) { toast('تعذر الإضافة: ' + e.message); }
+      };
+      Array.prototype.forEach.call(document.querySelectorAll('[data-del-std]'), function (b) {
+        b.onclick = async function () {
+          if (!confirm('حذف المعيار؟ لا يمكن الحذف إذا كانت هناك استبيانات مرتبطة به.')) return;
+          try {
+            await rest('sv_standards?id=eq.' + b.getAttribute('data-del-std'), { method: 'DELETE', prefer: 'return=minimal' });
+            renderStandards();
+          } catch (e) { toast('تعذر الحذف: ' + e.message); }
+        };
+      });
+    }
+  }
+
+  /* ---------------- staff ---------------- */
+  async function renderStaff() {
+    if (staff.role !== 'super') { location.hash = '/'; return; }
+    loading();
+    var rows, stds;
+    try {
+      rows = await rest('sv_staff?select=id,username,display_name,role,standard_id&order=created_at.asc');
+      stds = await rest('sv_standards?select=id,code,name&order=sort_order.asc');
+      cache.standards = stds || [];
+    } catch (e) { shell('staff', '<div class="card"><p class="alert">' + esc(e.message) + '</p></div>'); return; }
+
+    var stdOpts = stds.map(function (s) { return '<option value="' + s.id + '">' + esc(s.code + ' — ' + s.name) + '</option>'; }).join('');
+
+    var body = '<div class="page-head"><div><h1>فريق العمل</h1>' +
+      '<div class="sub">حسابات الدخول: مدير الوحدة، مدير الجودة، ورؤساء المعايير.</div></div></div>' +
+      '<div class="card"><h2>إضافة حساب</h2>' +
+        '<div class="grid cols-2">' +
+          '<label class="field"><span class="lbl">اسم المستخدم</span><input type="text" id="st-user" placeholder="std2"></label>' +
+          '<label class="field"><span class="lbl">الاسم المعروض</span><input type="text" id="st-name" placeholder="رئيس المعيار الثاني"></label>' +
+          '<label class="field"><span class="lbl">الدور</span><select id="st-role">' +
+            '<option value="standard">رئيس معيار</option>' +
+            '<option value="quality">مدير الجودة</option>' +
+            '<option value="super">مدير وحدة الاستبيانات</option>' +
+          '</select></label>' +
+          '<label class="field"><span class="lbl">المعيار (لرئيس المعيار)</span><select id="st-standard">' + stdOpts + '</select></label>' +
+          '<label class="field"><span class="lbl">كلمة المرور المبدئية</span><input type="password" id="st-pass" autocomplete="new-password" placeholder="10 أحرف على الأقل"></label>' +
+          '<div style="display:flex;align-items:flex-end"><button class="btn gold block" id="btn-add-staff">إنشاء الحساب</button></div>' +
+        '</div>' +
+        '<div class="hint">سلّم اسم المستخدم وكلمة المرور لصاحب الحساب، واطلب منه تغييرها لاحقاً.</div>' +
+      '</div>' +
+      '<div class="card"><h2>الحسابات الحالية</h2><div class="table-wrap"><table class="data"><thead><tr>' +
+        '<th>اسم المستخدم</th><th>الاسم</th><th>الدور</th><th>المعيار</th></tr></thead><tbody>' +
+        rows.map(function (r) {
+          return '<tr><td data-label="اسم المستخدم"><span class="mono">' + esc(r.username) + '</span></td>' +
+            '<td data-label="الاسم">' + esc(r.display_name) + '</td>' +
+            '<td data-label="الدور"><span class="badge ' + roleCls(r.role) + '" style="background:#eef4fb;color:#1b4470;border-color:#d6e4f2">' + esc(roleLabel(r.role)) + '</span></td>' +
+            '<td data-label="المعيار">' + esc(r.standard_id ? standardName(r.standard_id) : '—') + '</td></tr>';
+        }).join('') + '</tbody></table></div></div>';
+
+    shell('staff', body);
+    document.getElementById('btn-add-staff').onclick = async function () {
+      var u = document.getElementById('st-user').value.trim();
+      var n = document.getElementById('st-name').value.trim();
+      var r = document.getElementById('st-role').value;
+      var sid = r === 'standard' ? document.getElementById('st-standard').value : null;
+      var p = document.getElementById('st-pass').value;
+      if (!u || !p) { toast('اكتب اسم المستخدم وكلمة المرور'); return; }
+      if (p.length < 8) { toast('كلمة المرور قصيرة (8 أحرف على الأقل)'); return; }
+      try {
+        await rest('rpc/sv_create_staff', {
+          method: 'POST',
+          body: { p_username: u, p_password: p, p_display_name: n || u, p_role: r, p_standard_id: sid }
+        });
+        toast('تم إنشاء الحساب', 'ok');
+        renderStaff();
+      } catch (e) { toast('تعذر الإنشاء: ' + e.message); }
+    };
+  }
+
+  /* ---------------- participant ---------------- */
+  async function renderParticipant(id) {
+    loading('جارٍ تحميل الاستبيان…');
+    var rows;
+    try {
+      var q = 'sv_surveys?select=id,title,description,questions,status,sv_standards(name,code)&id=eq.' + id;
+      if (!session) q += '&status=eq.live';
+      rows = await rest(q, { anon: !session });
+    } catch (e) {
+      rows = null;
+    }
+    if (!rows || !rows.length) {
+      app().innerHTML = '<div class="pub-wrap"><div class="card empty"><h3>الاستبيان غير متاح</h3>' +
+        '<p>ربما تم إغلاق الاستبيان أو أن الرابط غير صحيح.</p></div></div>';
+      return;
+    }
+    var survey = rows[0];
+    if (survey.status !== 'live' && !session) {
+      app().innerHTML = '<div class="pub-wrap"><div class="card empty"><h3>الاستبيان غير متاح حالياً</h3></div></div>';
+      return;
+    }
+    var qs = survey.questions || [];
+    var answers = {};
+
+    var qHtml = qs.map(function (q, i) {
+      var inner = '';
+      if (q.type === 'scale') {
+        inner = '<div class="scale-opts">' + [1, 2, 3, 4, 5].map(function (n) {
+          return '<label class="scale-opt" data-sq="' + q.id + '" data-val="' + n + '">' +
+            '<input type="radio" name="' + q.id + '" value="' + n + '">' +
+            '<span class="num">' + n + '</span><span>' + esc(SCALE_LABELS[n - 1]) + '</span></label>';
+        }).join('') + '</div>';
+      } else if (q.type === 'yesno') {
+        inner = '<div class="scale-opts">' + [['yes', 'نعم'], ['no', 'لا']].map(function (o) {
+          return '<label class="scale-opt" data-sq="' + q.id + '" data-val="' + o[0] + '">' +
+            '<input type="radio" name="' + q.id + '" value="' + o[0] + '"><span>' + esc(o[1]) + '</span></label>';
+        }).join('') + '</div>';
+      } else if (q.type === 'choice') {
+        inner = (q.options || []).map(function (o) {
+          return '<label class="opt-line" data-sq="' + q.id + '" data-val="' + esc(o) + '">' +
+            '<input type="radio" name="' + q.id + '" value="' + esc(o) + '">' + esc(o) + '</label>';
+        }).join('');
+      } else {
+        inner = '<textarea data-text="' + q.id + '" placeholder="اكتب إجابتك هنا"></textarea>';
+      }
+      return '<div class="q-block"><div class="q-text">' + (i + 1) + '. ' + esc(q.text) +
+        (q.required ? ' <span class="req">*</span>' : '') + '</div>' + inner + '</div>';
+    }).join('');
+
+    app().innerHTML = '<div class="pub-wrap">' +
+      '<div class="pub-head"><div class="brand-mark">إ</div>' +
+        '<h1>' + esc(survey.title) + '</h1>' +
+        '<p class="hint">' + esc(survey.sv_standards ? survey.sv_standards.name : '') + '</p>' +
+      '</div>' +
+      (survey.description ? '<div class="pub-card"><p style="margin:0">' + esc(survey.description) + '</p></div>' : '') +
+      (session ? '<div class="card no-print"><p class="hint" style="margin:0">أنت تشاهد الاستبيان بحساب ' +
+        esc(roleLabel(staff ? staff.role : '')) + ' — الإجابات المرسلة هنا تُحسب ضمن النتائج.</p></div>' : '') +
+      '<form id="pub-form">' +
+        '<div class="pub-card" id="pub-qs">' + qHtml + '</div>' +
+        '<div id="pub-err" class="alert" style="display:none"></div>' +
+        '<button class="btn gold block" type="submit" id="pub-submit">إرسال الإجابات</button>' +
+        '<p class="hint" style="text-align:center;margin-top:12px">إجاباتك تُحفظ دون تسجيل اسمك.</p>' +
+      '</form></div>';
+
+    Array.prototype.forEach.call(document.querySelectorAll('[data-sq]'), function (lbl) {
+      lbl.addEventListener('click', function () {
+        var q = lbl.getAttribute('data-sq');
+        Array.prototype.forEach.call(document.querySelectorAll('[data-sq="' + q + '"]'), function (x) { x.classList.remove('sel'); });
+        lbl.classList.add('sel');
+        answers[q] = lbl.getAttribute('data-val');
+      });
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-text]'), function (t) {
+      t.addEventListener('input', function () { answers[t.getAttribute('data-text')] = t.value; });
+    });
+
+    document.getElementById('pub-form').onsubmit = async function (ev) {
+      ev.preventDefault();
+      var err = document.getElementById('pub-err');
+      var missing = qs.filter(function (q) {
+        return q.required && (answers[q.id] === undefined || String(answers[q.id]).trim() === '');
+      });
+      if (missing.length) {
+        err.textContent = 'من فضلك أجب عن كل الأسئلة المطلوبة (عددها ' + missing.length + ').';
+        err.style.display = 'block';
+        return;
+      }
+      var btn = document.getElementById('pub-submit');
+      btn.disabled = true; btn.textContent = 'جارٍ الإرسال…';
+      try {
+        await rest('sv_responses', {
+          method: 'POST',
+          body: { survey_id: survey.id, answers: answers },
+          prefer: 'return=minimal',
+          anon: !session
+        });
+        location.hash = '/thanks';
+      } catch (e) {
+        err.textContent = 'تعذر إرسال الإجابات: ' + e.message;
+        err.style.display = 'block';
+        btn.disabled = false; btn.textContent = 'إرسال الإجابات';
+      }
+    };
+  }
+
+  function renderThanks() {
+    app().innerHTML = '<div class="pub-wrap"><div class="card thanks">' +
+      '<div class="tick">✓</div>' +
+      '<h2>تم إرسال إجاباتك بنجاح</h2>' +
+      '<p class="hint">شكراً لمشاركتك. تم تسجيل إجاباتك دون بيانات شخصية.</p>' +
+      '</div></div>';
+  }
+
+  /* ---------------- router ---------------- */
+  async function route() {
+    var hash = location.hash.replace(/^#/, '');
+    var parts = hash.split('/').filter(Boolean);
+
+    if (parts[0] === 's' && parts[1]) { renderParticipant(parts[1]); return; }
+    if (parts[0] === 'thanks') { renderThanks(); return; }
+
+    if (!session) { renderLogin(); return; }
+    if (!staff) {
+      loading();
+      try {
+        var sub = jwtSub();
+        if (!sub) { setSession(null); renderLogin('انتهت الجلسة، من فضلك ادخل مرة أخرى'); return; }
+        var rows = await rest('sv_staff?select=id,username,display_name,role,standard_id&id=eq.' + sub);
+        if (!rows || !rows.length) { setSession(null); renderLogin('الحساب غير مربوط بفريق الوحدة'); return; }
+        staff = rows[0];
+      } catch (e) { setSession(null); renderLogin('انتهت الجلسة، من فضلك ادخل مرة أخرى'); return; }
+    }
+    if (parts[0] === 'login') { location.hash = '/'; return; }
+    if (parts[0] === 'survey' && parts[1]) {
+      if (parts[2] === 'edit') renderEditor(parts[1]);
+      else renderAnalysis(parts[1]);
+      return;
+    }
+    if (parts[0] === 'new') { renderEditor(null); return; }
+    if (parts[0] === 'standards') { renderStandards(); return; }
+    if (parts[0] === 'staff') { renderStaff(); return; }
+    if (parts[0] === 'surveys') { renderDashboard(); return; }
+    renderDashboard();
+  }
+
+  window.addEventListener('hashchange', function () { window.scrollTo(0, 0); route(); });
+  window.addEventListener('DOMContentLoaded', function () {
+    if (!location.hash) location.hash = '/';
+    route();
+  });
+})();

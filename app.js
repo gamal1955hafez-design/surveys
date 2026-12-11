@@ -54,16 +54,18 @@
   var staff = null;
   var cache = { standards: [] };
 
-  function jwtSub() {
+  function jwtClaim(name) {
     try {
       var p = session.access_token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
       var bin = atob(p);
       var json = decodeURIComponent(bin.split('').map(function (c) {
         return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
       }).join(''));
-      return JSON.parse(json).sub || null;
+      var d = JSON.parse(json);
+      return d && d[name] ? d[name] : null;
     } catch (e) { return null; }
   }
+  function jwtSub() { return jwtClaim('sub'); }
 
   function setSession(s) {
     session = s;
@@ -148,6 +150,32 @@
     setSession(null); staff = null; location.hash = '/login';
   }
 
+  async function changePassword(current, next) {
+    var email = jwtClaim('email');
+    if (!email) throw new Error('تعذر قراءة بيانات الحساب');
+    var r = await fetch(SB_URL + '/auth/v1/token?grant_type=password', {
+      method: 'POST',
+      headers: { apikey: SB_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email, password: current })
+    });
+    if (!r.ok) throw new Error('كلمة المرور الحالية غير صحيحة');
+    var d = await r.json();
+    var r2 = await fetch(SB_URL + '/auth/v1/user', {
+      method: 'PUT',
+      headers: { apikey: SB_KEY, 'Content-Type': 'application/json', Authorization: 'Bearer ' + d.access_token },
+      body: JSON.stringify({ password: next })
+    });
+    if (!r2.ok) {
+      var e = await r2.json().catch(function () { return {}; });
+      throw new Error(e.msg || e.message || e.error_description || 'تعذر تغيير كلمة المرور');
+    }
+    setSession({
+      access_token: d.access_token,
+      refresh_token: d.refresh_token,
+      expires_at: Date.now() + ((d.expires_in || 3600) * 1000)
+    });
+  }
+
   /* ---------------- shared bits ---------------- */
   function loading(txt) {
     app().innerHTML = '<div class="loading-page">' + esc(txt || 'جارٍ التحميل…') + '</div>';
@@ -158,7 +186,7 @@
     return '' +
       '<header class="topbar"><div class="topbar-inner">' +
         '<div class="brand">' +
-          '<div class="brand-mark">إ</div>' +
+          '<div class="brand-mark"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3.5h6a1 1 0 0 1 1 1V6H8V4.5a1 1 0 0 1 1-1z"/><path d="M8 5H6.5A2.5 2.5 0 0 0 4 7.5v11A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5v-11A2.5 2.5 0 0 0 17.5 5H16"/><path d="m8.6 13.6 2.4 2.4 4.4-4.6"/></svg></div>' +
           '<div class="brand-text">' +
             '<div class="brand-title">وحدة الاستبيانات الإلكترونية</div>' +
             '<div class="brand-sub">كلية علوم الرياضة – جامعة طنطا</div>' +
@@ -167,6 +195,7 @@
         (staff ? '<div class="userbox">' +
           '<span class="user-name">' + esc(name) + '</span>' +
           '<span class="badge ' + roleCls(staff.role) + '">' + esc(roleLabel(staff.role)) + '</span>' +
+          '<a class="btn sm ghost" href="#/account">كلمة المرور</a>' +
           '<button class="btn sm ghost" id="btn-logout">خروج</button>' +
         '</div>' : '') +
       '</div></header>';
@@ -213,7 +242,7 @@
     app().innerHTML = '' +
       '<div class="login-wrap"><div class="login-card">' +
         '<div class="login-head">' +
-          '<div class="brand-mark">إ</div>' +
+          '<div class="brand-mark"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3.5h6a1 1 0 0 1 1 1V6H8V4.5a1 1 0 0 1 1-1z"/><path d="M8 5H6.5A2.5 2.5 0 0 0 4 7.5v11A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5v-11A2.5 2.5 0 0 0 17.5 5H16"/><path d="m8.6 13.6 2.4 2.4 4.4-4.6"/></svg></div>' +
           '<h1>وحدة الاستبيانات الإلكترونية</h1>' +
           '<p>كلية علوم الرياضة – جامعة طنطا<br>مدير الوحدة: أ.د إيمان جمال حافظ</p>' +
         '</div>' +
@@ -640,7 +669,7 @@
       var cls = ax.avg >= 4 ? 'gold' : (ax.avg < 3.5 ? 'red' : '');
       return '<div class="axis-row">' +
         '<div class="axis-top"><span class="axis-name">' + esc(ax.name) + '</span>' +
-        '<span class="axis-score">' + fmt(ax.avg) + ' / 5</span></div>' +
+        '<span class="axis-score">' + fmt(ax.avg) + ' من 5</span></div>' +
         '<div class="bar ' + cls + '"><span style="width:' + pct + '%"></span></div>' +
         '<div class="hint">' + ax.count + ' إجابة على أسئلة هذا المحور</div>' +
       '</div>';
@@ -713,7 +742,7 @@
       '<div class="grid cols-3">' +
         kpi('الاستجابات', a.n, 'عدد المشاركات المسجلة') +
         kpi('عدد الأسئلة', a.qs.length, 'في هذا الاستبيان') +
-        kpi('المتوسط العام', a.overall !== null ? fmt(a.overall) + ' / 5' : '—', 'على أسئلة المقياس') +
+        kpi('المتوسط العام', a.overall !== null ? fmt(a.overall) + ' من 5' : '—', 'على أسئلة المقياس') +
       '</div>' +
       '<div class="card"><h2>تحليل المحاور</h2>' + axisHtml + '</div>' +
       '<div class="card"><h2>نقاط القوة والضعف</h2>' + swHtml + '</div>' +
@@ -729,7 +758,7 @@
 
   function answerText(q, v) {
     if (v === undefined || v === null || v === '') return '';
-    if (q.type === 'scale') return String(v) + ' / 5';
+    if (q.type === 'scale') return String(v) + ' من 5';
     if (q.type === 'yesno') return (v === true || v === 'yes' || v === 'نعم') ? 'نعم' : 'لا';
     return String(v);
   }
@@ -869,6 +898,50 @@
     };
   }
 
+  function renderAccount() {
+    var body = '' +
+      '<div class="page-head"><div><h1>تغيير كلمة المرور</h1>' +
+      '<div class="sub">' + esc(staff.display_name || staff.username) + ' — ' + esc(staff.username) + '</div></div>' +
+      '<a class="btn ghost" href="#/">رجوع</a></div>' +
+      '<div class="card" style="max-width:540px">' +
+        '<div id="ac-err" class="alert" style="display:none"></div>' +
+        '<div id="ac-ok" class="alert ok" style="display:none"></div>' +
+        '<label class="field"><span class="lbl">كلمة المرور الحالية</span>' +
+          '<input type="password" id="ac-cur" autocomplete="current-password"></label>' +
+        '<label class="field"><span class="lbl">كلمة المرور الجديدة</span>' +
+          '<input type="password" id="ac-new" autocomplete="new-password">' +
+          '<div class="hint">8 أحرف على الأقل.</div></label>' +
+        '<label class="field"><span class="lbl">تأكيد كلمة المرور الجديدة</span>' +
+          '<input type="password" id="ac-new2" autocomplete="new-password"></label>' +
+        '<button class="btn gold" id="ac-save">حفظ كلمة المرور</button>' +
+      '</div>';
+    shell('account', body);
+    document.getElementById('ac-save').onclick = async function () {
+      var err = document.getElementById('ac-err'), ok = document.getElementById('ac-ok');
+      var cur = document.getElementById('ac-cur').value;
+      var n1 = document.getElementById('ac-new').value;
+      var n2 = document.getElementById('ac-new2').value;
+      err.style.display = 'none'; ok.style.display = 'none';
+      if (!cur) { err.textContent = 'اكتب كلمة المرور الحالية'; err.style.display = 'block'; return; }
+      if (n1.length < 8) { err.textContent = 'كلمة المرور الجديدة قصيرة (8 أحرف على الأقل)'; err.style.display = 'block'; return; }
+      if (n1 !== n2) { err.textContent = 'كلمتا المرور الجديدتان غير متطابقتين'; err.style.display = 'block'; return; }
+      var btn = document.getElementById('ac-save');
+      btn.disabled = true; btn.textContent = 'جارٍ الحفظ…';
+      try {
+        await changePassword(cur, n1);
+        ok.textContent = 'تم تغيير كلمة المرور بنجاح. استخدمها في الدخول من المرة القادمة.';
+        ok.style.display = 'block';
+        document.getElementById('ac-cur').value = '';
+        document.getElementById('ac-new').value = '';
+        document.getElementById('ac-new2').value = '';
+      } catch (e) {
+        err.textContent = e.message || 'تعذر تغيير كلمة المرور';
+        err.style.display = 'block';
+      }
+      btn.disabled = false; btn.textContent = 'حفظ كلمة المرور';
+    };
+  }
+
   /* ---------------- participant ---------------- */
   async function renderParticipant(id) {
     loading('جارٍ تحميل الاستبيان…');
@@ -919,7 +992,7 @@
     }).join('');
 
     app().innerHTML = '<div class="pub-wrap">' +
-      '<div class="pub-head"><div class="brand-mark">إ</div>' +
+      '<div class="pub-head"><div class="brand-mark"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3.5h6a1 1 0 0 1 1 1V6H8V4.5a1 1 0 0 1 1-1z"/><path d="M8 5H6.5A2.5 2.5 0 0 0 4 7.5v11A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5v-11A2.5 2.5 0 0 0 17.5 5H16"/><path d="m8.6 13.6 2.4 2.4 4.4-4.6"/></svg></div>' +
         '<h1>' + esc(survey.title) + '</h1>' +
         '<p class="hint">' + esc(survey.sv_standards ? survey.sv_standards.name : '') + '</p>' +
       '</div>' +
@@ -1008,6 +1081,7 @@
       return;
     }
     if (parts[0] === 'new') { renderEditor(null); return; }
+    if (parts[0] === 'account') { renderAccount(); return; }
     if (parts[0] === 'standards') { renderStandards(); return; }
     if (parts[0] === 'staff') { renderStaff(); return; }
     if (parts[0] === 'surveys') { renderDashboard(); return; }

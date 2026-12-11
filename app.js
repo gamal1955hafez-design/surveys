@@ -1058,18 +1058,49 @@
           '<label class="field"><span class="lbl">كلمة المرور المبدئية</span><input type="password" id="st-pass" autocomplete="new-password" placeholder="10 أحرف على الأقل"></label>' +
           '<div style="display:flex;align-items:flex-end"><button class="btn gold block" id="btn-add-staff">إنشاء الحساب</button></div>' +
         '</div>' +
-        '<div class="hint">سلّم اسم المستخدم وكلمة المرور لصاحب الحساب، واطلب منه تغييرها لاحقاً.</div>' +
+        '<div class="hint">بعد إنشاء الحساب تقدر تبعت للعضو «لينك دخول» من الجدول تحت، وهو يكتب كلمة المرور بنفسه.</div>' +
       '</div>' +
-      '<div class="card"><h2>الحسابات الحالية</h2><div class="table-wrap"><table class="data"><thead><tr>' +
-        '<th>اسم المستخدم</th><th>الاسم</th><th>الدور</th><th>المعيار</th></tr></thead><tbody>' +
+      '<div class="card tight" id="link-box" style="display:none;margin-bottom:14px">' +
+        '<div class="hint" id="link-for" style="margin-bottom:8px"></div>' +
+        '<div class="copy-row"><input type="text" id="link-input" readonly>' +
+        '<button class="btn sm" id="link-copy">نسخ</button></div>' +
+        '<div class="hint" id="link-exp"></div>' +
+      '</div>' +
+      '<div class="card"><h2>الحسابات الحالية</h2>' +
+      '<div class="hint" style="margin-bottom:10px">زرار «نسخ لينك الدخول» بيولّد رابط لكل عضو، والعضو يفتحه ويكتب كلمة المرور بنفسه. اللينك صالح مرة واحدة وبحد أقصى 7 أيام، وبعدها يبطل. الباسوردات الحالية ما بتتغيّرش.</div>' +
+      '<div class="table-wrap"><table class="data"><thead><tr>' +
+        '<th>اسم المستخدم</th><th>الاسم</th><th>الدور</th><th>المعيار</th><th>رابط الدخول</th></tr></thead><tbody>' +
         rows.map(function (r) {
           return '<tr><td data-label="اسم المستخدم"><span class="mono">' + esc(r.username) + '</span></td>' +
             '<td data-label="الاسم">' + esc(r.display_name) + '</td>' +
             '<td data-label="الدور"><span class="badge ' + roleCls(r.role) + '" style="background:#eef4fb;color:#1b4470;border-color:#d6e4f2">' + esc(roleLabel(r.role)) + '</span></td>' +
-            '<td data-label="المعيار">' + esc(r.standard_id ? standardName(r.standard_id) : '—') + '</td></tr>';
+            '<td data-label="المعيار">' + esc(r.standard_id ? standardName(r.standard_id) : '—') + '</td>' +
+            '<td data-label="رابط الدخول"><button class="btn sm ghost" data-link="' + r.id + '" data-name="' + esc(r.display_name) + '">نسخ لينك الدخول</button></td></tr>';
         }).join('') + '</tbody></table></div></div>';
 
     shell('staff', body);
+    var linkBox = document.getElementById('link-box');
+    function showLink(name, url, exp) {
+      document.getElementById('link-for').textContent = 'لينك دخول ' + name + ' — ابعتهوله في رسالة، وهو يكتب كلمة المرور بنفسه.';
+      document.getElementById('link-input').value = url;
+      document.getElementById('link-exp').textContent = 'صالح مرة واحدة، وبحد أقصى حتى ' + fmtDate(exp) + '.';
+      linkBox.style.display = 'block';
+      try { linkBox.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) { /* ignore */ }
+    }
+    Array.prototype.forEach.call(document.querySelectorAll('[data-link]'), function (b) {
+      b.onclick = async function () {
+        b.disabled = true;
+        try {
+          var res = await rest('rpc/sv_pw_token_create', { method: 'POST', body: { p_user_id: b.getAttribute('data-link') } });
+          var url = location.origin + location.pathname + '#/set-password/' + res.token;
+          showLink(res.display_name || b.getAttribute('data-name'), url, res.expires_at);
+          copyText(url, 'تم نسخ لينك الدخول');
+        } catch (e) { toast('تعذر توليد اللينك: ' + e.message); }
+        b.disabled = false;
+      };
+    });
+    var lc = document.getElementById('link-copy');
+    if (lc) lc.onclick = function () { copyText(document.getElementById('link-input').value, 'تم نسخ لينك الدخول'); };
     document.getElementById('btn-add-staff').onclick = async function () {
       var u = document.getElementById('st-user').value.trim();
       var n = document.getElementById('st-name').value.trim();
@@ -1246,6 +1277,75 @@
       '</div></div>';
   }
 
+  /* ---------------- set password (public token link) ---------------- */
+  var PW_REASON = {
+    not_found: 'اللينك غير صحيح. اطلب لينك جديد من مدير وحدة الاستبيانات.',
+    used: 'اللينك ده مستخدم بالفعل. لو محتاج تدخل، اطلب لينك جديد من مدير الوحدة.',
+    expired: 'اللينك انتهت صلاحيته (7 أيام). اطلب لينك جديد من مدير الوحدة.',
+    weak: 'كلمة المرور قصيرة — 8 أحرف على الأقل.',
+    mismatch: 'كلمتا المرور غير متطابقتين.',
+    error: 'تعذر التحقق من اللينك. جرّب تاني، ولو المشكلة مستمرة اطلب لينك جديد.'
+  };
+
+  function pwShell(inner) {
+    app().innerHTML = '<div class="pub-wrap"><div class="card" style="max-width:520px;margin:0 auto">' + inner + '</div></div>';
+  }
+
+  async function renderSetPassword(tok) {
+    loading('جارٍ التحقق من اللينك…');
+    var info = null;
+    try {
+      info = await rest('rpc/sv_pw_token_info', { method: 'POST', body: { p_token: tok }, anon: true });
+    } catch (e) { info = { ok: false, reason: 'error' }; }
+    if (!info || !info.ok) {
+      pwShell('<h1 style="font-size:1.25rem;margin-bottom:10px">تعيين كلمة المرور</h1>' +
+        '<div class="alert">' + esc(PW_REASON[(info && info.reason) || 'error'] || PW_REASON.error) + '</div>' +
+        '<div class="btn-row" style="margin-top:16px"><a class="btn ghost" href="#/login">صفحة الدخول</a></div>');
+      return;
+    }
+    pwShell('<h1 style="font-size:1.25rem;margin-bottom:6px">تعيين كلمة المرور</h1>' +
+      '<p class="hint" style="margin-bottom:14px">العضو: ' + esc(info.display_name || info.username) +
+        ' — اسم المستخدم: <span class="mono">' + esc(info.username) + '</span></p>' +
+      '<div id="pw-err" class="alert" style="display:none"></div>' +
+      '<form id="pw-form">' +
+        '<label class="field"><span class="lbl">كلمة المرور الجديدة</span>' +
+          '<input type="password" id="pw1" autocomplete="new-password" placeholder="8 أحرف على الأقل"></label>' +
+        '<label class="field"><span class="lbl">تأكيد كلمة المرور</span>' +
+          '<input type="password" id="pw2" autocomplete="new-password" placeholder="اكتبها مرة تانية"></label>' +
+        '<button class="btn gold block" type="submit" id="pw-go">حفظ كلمة المرور</button>' +
+      '</form>' +
+      '<div class="hint" style="margin-top:12px">اللينك صالح مرة واحدة، وبحد أقصى حتى ' + esc(fmtDate(info.expires_at)) + '.</div>');
+    var err = document.getElementById('pw-err');
+    document.getElementById('pw-form').onsubmit = async function (ev) {
+      ev.preventDefault();
+      var p1 = document.getElementById('pw1').value;
+      var p2 = document.getElementById('pw2').value;
+      var go = document.getElementById('pw-go');
+      err.style.display = 'none';
+      if (p1.length < 8) { err.textContent = PW_REASON.weak; err.style.display = 'block'; return; }
+      if (p1 !== p2) { err.textContent = PW_REASON.mismatch; err.style.display = 'block'; return; }
+      go.disabled = true; go.textContent = 'جارٍ الحفظ…';
+      try {
+        var res = await rest('rpc/sv_pw_token_redeem', { method: 'POST', body: { p_token: tok, p_password: p1 }, anon: true });
+        if (!res || !res.ok) {
+          err.textContent = PW_REASON[(res && res.reason) || 'error'] || PW_REASON.error;
+          err.style.display = 'block';
+          go.disabled = false; go.textContent = 'حفظ كلمة المرور';
+          return;
+        }
+        pwShell('<div class="tick">✓</div>' +
+          '<h2 style="text-align:center;margin-bottom:8px">تم تعيين كلمة المرور</h2>' +
+          '<p class="hint" style="text-align:center">ادخل الآن باسم المستخدم <span class="mono">' + esc(info.username) +
+            '</span> وكلمة المرور الجديدة. اللينك ده ما بقاش صالح.</p>' +
+          '<div class="btn-row" style="justify-content:center;margin-top:16px"><a class="btn gold" href="#/login">الدخول الآن</a></div>');
+      } catch (e) {
+        err.textContent = 'تعذر الحفظ: ' + e.message;
+        err.style.display = 'block';
+        go.disabled = false; go.textContent = 'حفظ كلمة المرور';
+      }
+    };
+  }
+
   /* ---------------- router ---------------- */
   async function route() {
     var hash = location.hash.replace(/^#/, '');
@@ -1253,6 +1353,7 @@
 
     if (parts[0] === 's' && parts[1]) { renderParticipant(parts[1]); return; }
     if (parts[0] === 'thanks') { renderThanks(); return; }
+    if (parts[0] === 'set-password') { renderSetPassword(parts[1] || ''); return; }
 
     if (!session) { renderLogin(); return; }
     if (!staff) {

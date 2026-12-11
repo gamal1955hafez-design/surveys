@@ -110,11 +110,24 @@
       var t = await token();
       if (t) headers.Authorization = 'Bearer ' + t;
     }
-    var res = await fetch(SB_URL + '/rest/v1/' + path, {
-      method: opts.method || 'GET',
-      headers: headers,
-      body: opts.body ? JSON.stringify(opts.body) : undefined
-    });
+    var ctrl = null, timer = null;
+    if (typeof AbortController !== 'undefined') {
+      ctrl = new AbortController();
+      timer = setTimeout(function () { try { ctrl.abort(); } catch (e) { /* ignore */ } }, 30000);
+    }
+    var res;
+    try {
+      res = await fetch(SB_URL + '/rest/v1/' + path, {
+        method: opts.method || 'GET',
+        headers: headers,
+        body: opts.body ? JSON.stringify(opts.body) : undefined,
+        signal: ctrl ? ctrl.signal : undefined
+      });
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      throw new Error('تعذر الاتصال بالسيرفر — راجع الإنترنت وجرّب تاني');
+    }
+    if (timer) clearTimeout(timer);
     var text = await res.text();
     var data = null;
     try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
@@ -407,7 +420,8 @@
     var body = '' +
       '<div class="page-head"><div><h1>' + (id ? 'تعديل الاستبيان' : 'استبيان جديد') + '</h1>' +
       '<div class="sub">اكتب الأسئلة أو استوردها من قائمة جاهزة، ثم انشر الاستبيان ليصبح متاحاً للمشاركين.</div></div>' +
-      '<a class="btn ghost" href="#/">رجوع</a></div>' +
+      '<div class="btn-row"><button class="btn gold" id="btn-save-top">حفظ الاستبيان</button>' +
+      '<a class="btn ghost" href="#/">رجوع</a></div></div>' +
       '<div class="card">' +
         '<div class="grid cols-2">' +
           '<label class="field"><span class="lbl">عنوان الاستبيان *</span>' +
@@ -467,7 +481,8 @@
         (id ? '<button class="btn ghost" id="btn-word-form">تحميل Word للاستبيان</button>' : '') +
         (id ? '<a class="btn ghost" href="#/survey/' + id + '">النتائج والتحليل</a>' : '') +
         (id ? '<button class="btn danger" id="btn-del">حذف الاستبيان</button>' : '') +
-      '</div>';
+      '</div>' +
+      '<div id="save-msg" class="alert" style="display:none"></div>';
 
     shell('surveys', body);
     drawQuestions();
@@ -544,6 +559,8 @@
       }
     };
     document.getElementById('btn-save').onclick = saveSurvey;
+    var saveTop = document.getElementById('btn-save-top');
+    if (saveTop) saveTop.onclick = saveSurvey;
     var pform = document.getElementById('btn-print-form');
     if (pform) pform.onclick = function () { printDoc(surveyFormHtml(currentFormSurvey(), currentStdName())); };
     var dform = document.getElementById('btn-pdf-form');
@@ -736,17 +753,53 @@
     });
   }
 
+  function saveMsg(msg, kind) {
+    var box = document.getElementById('save-msg');
+    if (!box) return;
+    if (!msg) { box.style.display = 'none'; box.textContent = ''; return; }
+    box.className = 'alert' + (kind === 'ok' ? ' ok' : '');
+    box.textContent = msg;
+    box.style.display = 'block';
+    try { box.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) { /* ignore */ }
+  }
+
+  function setSaveBusy(busy) {
+    ['btn-save', 'btn-save-top'].forEach(function (id) {
+      var b = document.getElementById(id);
+      if (!b) return;
+      b.disabled = !!busy;
+      b.textContent = busy ? 'جارٍ الحفظ…' : 'حفظ الاستبيان';
+    });
+  }
+
   async function saveSurvey() {
-    var title = document.getElementById('sv-title').value.trim();
+    try {
+      await doSaveSurvey();
+    } catch (e) {
+      setSaveBusy(false);
+      saveMsg('تعذر الحفظ: ' + ((e && e.message) || e), 'err');
+    }
+  }
+
+  async function doSaveSurvey() {
+    var titleEl = document.getElementById('sv-title');
+    var title = titleEl ? titleEl.value.trim() : '';
     var desc = document.getElementById('sv-desc').value.trim();
     var status = document.getElementById('sv-status').value;
     var stdEl = document.getElementById('sv-standard');
-    var stdId = staff.role === 'standard' ? staff.standard_id : stdEl.value;
-    if (!title) { toast('اكتب عنوان الاستبيان'); return; }
-    if (!editorQs.length) { toast('أضف سؤالاً واحداً على الأقل'); return; }
-    var bad = editorQs.filter(function (q) { return !q.text || !q.text.trim(); });
-    if (bad.length) { toast('هناك سؤال بدون نص'); return; }
-    if (!stdId) { toast('حدد المعيار'); return; }
+    var stdId = staff.role === 'standard' ? staff.standard_id : (stdEl ? stdEl.value : '');
+    saveMsg('');
+    if (!title) { saveMsg('اكتب عنوان الاستبيان الأول.', 'err'); if (titleEl) { titleEl.focus(); titleEl.scrollIntoView({ block: 'center' }); } return; }
+    if (!editorQs.length) { saveMsg('أضف سؤالاً واحداً على الأقل قبل الحفظ.', 'err'); return; }
+    var badIdx = -1;
+    editorQs.forEach(function (q, i) { if (badIdx < 0 && (!q.text || !q.text.trim())) badIdx = i; });
+    if (badIdx >= 0) {
+      saveMsg('السؤال رقم ' + (badIdx + 1) + ' بدون نص — اكتب نصه أو امسحه، وبعدين احفظ.', 'err');
+      var card = document.querySelector('#q-list [data-qi="' + badIdx + '"]');
+      if (card) { card.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+      return;
+    }
+    if (!stdId) { saveMsg('حدد المعيار الأول.', 'err'); return; }
 
     var payload = {
       title: title, description: desc, status: status, standard_id: stdId,
@@ -760,22 +813,24 @@
       }),
       updated_at: new Date().toISOString()
     };
-    var btn = document.getElementById('btn-save');
-    btn.disabled = true; btn.textContent = 'جارٍ الحفظ…';
+    setSaveBusy(true);
+    saveMsg('جارٍ الحفظ…', 'ok');
     try {
       if (editorMeta.id) {
         await rest('sv_surveys?id=eq.' + editorMeta.id, { method: 'PATCH', body: payload, prefer: 'return=minimal' });
-        toast('تم حفظ التعديلات', 'ok');
+        try { sessionStorage.setItem('sv_flash', 'تم حفظ تعديلات الاستبيان'); } catch (e) { /* ignore */ }
         location.hash = '/survey/' + editorMeta.id;
       } else {
         payload.created_by = staff.id;
         var rows = await rest('sv_surveys', { method: 'POST', body: payload, prefer: 'return=representation' });
-        toast('تم إنشاء الاستبيان', 'ok');
+        if (!rows || !rows.length || !rows[0].id) throw new Error('السيرفر لم يرجع بيانات الاستبيان');
+        try { sessionStorage.setItem('sv_flash', 'تم إنشاء الاستبيان بنجاح'); } catch (e) { /* ignore */ }
         location.hash = '/survey/' + rows[0].id;
       }
     } catch (e) {
-      toast('تعذر الحفظ: ' + e.message);
-      btn.disabled = false; btn.textContent = 'حفظ الاستبيان';
+      setSaveBusy(false);
+      saveMsg('تعذر الحفظ: ' + ((e && e.message) || e), 'err');
+      toast('تعذر الحفظ: ' + ((e && e.message) || e));
     }
   }
 
@@ -916,7 +971,10 @@
       '</div>' +
     '</div>';
 
+    var flash = '';
+    try { flash = sessionStorage.getItem('sv_flash') || ''; sessionStorage.removeItem('sv_flash'); } catch (e) { flash = ''; }
     var body = '' +
+      (flash ? '<div class="alert ok">' + esc(flash) + '</div>' : '') +
       '<div class="page-head no-print">' +
         '<div><h1>' + esc(survey.title) + '</h1>' +
           '<div class="sub">' + esc(std) + ' · <span class="pill ' + esc(survey.status) + '">' + esc(STATUS_LABEL[survey.status] || survey.status) + '</span></div></div>' +
@@ -1684,6 +1742,16 @@
     if (parts[0] === 'surveys') { renderDashboard(); return; }
     renderDashboard();
   }
+
+  window.addEventListener('error', function (e) {
+    try { toast('خطأ غير متوقع: ' + ((e && e.message) || '')); } catch (x) { /* ignore */ }
+  });
+  window.addEventListener('unhandledrejection', function (e) {
+    try {
+      var m = e && e.reason ? (e.reason.message || e.reason) : '';
+      if (m) toast('خطأ غير متوقع: ' + m);
+    } catch (x) { /* ignore */ }
+  });
 
   window.addEventListener('hashchange', function () { window.scrollTo(0, 0); route(); });
   window.addEventListener('DOMContentLoaded', function () {

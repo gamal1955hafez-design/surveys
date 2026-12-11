@@ -223,6 +223,7 @@ table.data tr:hover td { background: #fafcfe; }
   background: #fdeee8; color: #a83d17; border: 1px solid #f5cfc0;
 }
 .alert.ok { background: #e3f5ee; color: #146b52; border-color: #bfe6d7; }
+#toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 9999; width: calc(100% - 28px); max-width: 560px; box-shadow: 0 12px 30px rgba(18,48,79,.22); margin: 0; }
 
 /* ---------- questions editor ---------- */
 .q-card {

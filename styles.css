@@ -319,6 +319,12 @@ table.data tr:hover td { background: #fafcfe; }
 @media (max-width: 640px) {
   html, body { font-size: 15px; }
   .wrap { padding: 16px 12px 56px; }
+  .nav-inner { flex-wrap: wrap; overflow-x: visible; justify-content: flex-start; padding: 0 8px; row-gap: 0; }
+  .nav a { padding: 11px 12px; font-size: .85rem; }
+  .page-head { flex-direction: column; align-items: stretch; gap: 12px; }
+  .page-head .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; }
+  .page-head .btn-row .btn { width: 100%; justify-content: center; padding: 11px 10px; }
+  .page-head > .btn { width: 100%; justify-content: center; }
   .topbar { padding: 14px; }
   .brand-title { font-size: 1rem; }
   .kpi .kpi-value { font-size: 1.5rem; }

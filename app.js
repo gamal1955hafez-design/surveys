@@ -160,8 +160,8 @@
         '<div class="brand">' +
           '<div class="brand-mark">إ</div>' +
           '<div class="brand-text">' +
-            '<div class="brand-title">منصة الاستبيانات الإلكترونية</div>' +
-            '<div class="brand-sub">وحدة ضمان الجودة — أ.د إيمان جمال حافظ</div>' +
+            '<div class="brand-title">وحدة الاستبيانات الإلكترونية</div>' +
+            '<div class="brand-sub">كلية علوم الرياضة – جامعة طنطا</div>' +
           '</div>' +
         '</div>' +
         (staff ? '<div class="userbox">' +
@@ -214,8 +214,8 @@
       '<div class="login-wrap"><div class="login-card">' +
         '<div class="login-head">' +
           '<div class="brand-mark">إ</div>' +
-          '<h1>منصة الاستبيانات الإلكترونية</h1>' +
-          '<p>وحدة ضمان الجودة — أ.د إيمان جمال حافظ</p>' +
+          '<h1>وحدة الاستبيانات الإلكترونية</h1>' +
+          '<p>كلية علوم الرياضة – جامعة طنطا<br>مدير الوحدة: أ.د إيمان جمال حافظ</p>' +
         '</div>' +
         '<div id="login-err" class="alert" style="display:none"></div>' +
         '<form id="login-form">' +

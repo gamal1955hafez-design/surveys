@@ -21,6 +21,14 @@
     { v: 'text', t: 'إجابة نصية' }
   ];
   var SCALE_LABELS = ['لا أوافق بشدة', 'لا أوافق', 'محايد', 'أوافق', 'أوافق بشدة'];
+  var SCALE_LABELS_3 = ['لا أوافق', 'محايد', 'أوافق'];
+  function qMax(q) { return (q && Number(q.scale) === 3) ? 3 : 5; }
+  function qLabels(q) { return qMax(q) === 3 ? SCALE_LABELS_3 : SCALE_LABELS; }
+  function sMax(qs) {
+    var m = 5;
+    (qs || []).forEach(function (q) { if (q.type === 'scale' && qMax(q) === 3) m = 3; });
+    return m;
+  }
   var STATUS_LABEL = { draft: 'مسودة', live: 'منشور', closed: 'مغلق' };
 
   /* ---------------- utilities ---------------- */
@@ -420,14 +428,34 @@
       '<div class="card">' +
         '<div class="page-head" style="margin-bottom:12px"><h2 style="margin:0">أسئلة الاستبيان</h2>' +
           '<div class="btn-row">' +
-            '<button class="btn sm ghost" id="btn-import">استيراد أسئلة (JSON)</button>' +
+            '<button class="btn sm ghost" id="btn-import">لصق الأسئلة كنص</button>' +
+            '<button class="btn sm ghost" id="btn-import-json">استيراد JSON</button>' +
             '<button class="btn sm" id="btn-add-q">+ إضافة سؤال</button>' +
           '</div></div>' +
         '<div id="q-list"></div>' +
-        '<div id="import-box" style="display:none;margin-top:14px">' +
-          '<label class="field"><span class="lbl">الصق مصفوفة الأسئلة (JSON)</span>' +
+        '<div id="paste-box" style="display:none;margin-top:14px">' +
+          '<label class="field"><span class="lbl">الصق كل الأسئلة هنا — سؤال في سطر، أو مرقّمة، أو فقرات</span>' +
+          '<textarea id="paste-text" style="min-height:170px;font-size:.95rem" placeholder="' + PASTE_HINT + '"></textarea></label>' +
+          '<div class="grid cols-2">' +
+            '<label class="field"><span class="lbl">نوع المقياس للاستبيان</span><select id="paste-scale">' +
+              '<option value="5">خماسي: أوافق بشدة / أوافق / محايد / لا أوافق / لا أوافق بشدة</option>' +
+              '<option value="3">ثلاثي: أوافق / محايد / لا أوافق</option>' +
+            '</select></label>' +
+            '<label class="field"><span class="lbl">المحور الافتراضي (اختياري)</span>' +
+              '<input type="text" id="paste-axis" placeholder="مثال: التخطيط الاستراتيجي"></label>' +
+          '</div>' +
+          '<div class="btn-row"><button class="btn sm" id="btn-paste-parse">تحليل الأسئلة</button>' +
+          '<button class="btn sm ghost" id="btn-paste-cancel">إلغاء</button></div>' +
+          '<div class="hint">لو الخيارات مكتوبة في سطور تبدأ بشرطة «- خيار» هيتحول السؤال لاختيار من متعدد تلقائياً.</div>' +
+          '<div id="paste-preview"></div>' +
+          '<div class="btn-row" id="paste-actions" style="display:none">' +
+            '<button class="btn sm gold" id="btn-paste-go">إضافة الأسئلة للاستبيان</button>' +
+            '<span class="hint" id="paste-count"></span></div>' +
+        '</div>' +
+        '<div id="import-box" style="display:none;margin-top:10px">' +
+          '<label class="field"><span class="lbl">استيراد JSON (للمتقدمين)</span>' +
           '<textarea id="import-json" class="mono" placeholder=\'[{"type":"scale","axis":"محور 1","text":"نص السؤال"}]\'></textarea></label>' +
-          '<div class="btn-row"><button class="btn sm" id="btn-import-go">استيراد</button>' +
+          '<div class="btn-row"><button class="btn sm ghost" id="btn-import-go">استيراد</button>' +
           '<button class="btn sm ghost" id="btn-import-cancel">إلغاء</button></div>' +
           '<div class="hint">النوع: scale أو choice أو yesno أو text. للاختيار من متعدد أضف "options": ["أ","ب"].</div>' +
         '</div>' +
@@ -436,6 +464,7 @@
         '<button class="btn gold" id="btn-save">حفظ الاستبيان</button>' +
         (id ? '<button class="btn ghost" id="btn-print-form">طباعة الاستبيان</button>' : '') +
         (id ? '<button class="btn ghost" id="btn-pdf-form">تحميل PDF للاستبيان</button>' : '') +
+        (id ? '<button class="btn ghost" id="btn-word-form">تحميل Word للاستبيان</button>' : '') +
         (id ? '<a class="btn ghost" href="#/survey/' + id + '">النتائج والتحليل</a>' : '') +
         (id ? '<button class="btn danger" id="btn-del">حذف الاستبيان</button>' : '') +
       '</div>';
@@ -447,12 +476,50 @@
       editorQs.push({ id: qid(), type: 'scale', axis: editorQs.length ? (editorQs[editorQs.length - 1].axis || '') : '', text: '', required: true });
       drawQuestions();
     };
-    document.getElementById('btn-import').onclick = function () {
-      var box = document.getElementById('import-box');
-      box.style.display = box.style.display === 'none' ? 'block' : 'none';
+    var pasteBox = document.getElementById('paste-box');
+    var jsonBox = document.getElementById('import-box');
+    function toggleBox(box) {
+      var show = !box.style.display || box.style.display === 'none';
+      pasteBox.style.display = 'none';
+      jsonBox.style.display = 'none';
+      if (show) box.style.display = 'block';
+    }
+    document.getElementById('btn-import').onclick = function () { toggleBox(pasteBox); };
+    document.getElementById('btn-import-json').onclick = function () { toggleBox(jsonBox); };
+    document.getElementById('btn-paste-cancel').onclick = function () {
+      pasteBox.style.display = 'none';
+      pastePreview = [];
+      document.getElementById('paste-preview').innerHTML = '';
+      document.getElementById('paste-actions').style.display = 'none';
     };
-    document.getElementById('btn-import-cancel').onclick = function () {
-      document.getElementById('import-box').style.display = 'none';
+    document.getElementById('btn-paste-parse').onclick = function () {
+      var txt = document.getElementById('paste-text').value;
+      if (!txt.trim()) { toast('الصق الأسئلة الأول'); return; }
+      pastePreview = parseQuestionsText(txt, document.getElementById('paste-axis').value.trim());
+      drawPastePreview();
+    };
+    document.getElementById('paste-scale').onchange = function () { if (pastePreview.length) drawPastePreview(); };
+    document.getElementById('btn-paste-go').onclick = function () {
+      if (!pastePreview.length) { toast('مفيش أسئلة جاهزة'); return; }
+      var sc = Number(document.getElementById('paste-scale').value) === 3 ? 3 : 5;
+      var added = 0;
+      pastePreview.forEach(function (q) {
+        if (!q.text || !q.text.trim()) return;
+        editorQs.push({
+          id: qid(), type: q.type, axis: (q.axis || '').trim() || 'عام', text: q.text.trim(),
+          options: q.type === 'choice' ? (q.options || []) : undefined,
+          scale: q.type === 'scale' ? sc : undefined,
+          required: true
+        });
+        added++;
+      });
+      pastePreview = [];
+      document.getElementById('paste-preview').innerHTML = '';
+      document.getElementById('paste-actions').style.display = 'none';
+      document.getElementById('paste-text').value = '';
+      pasteBox.style.display = 'none';
+      drawQuestions();
+      toast('تمت إضافة ' + added + ' سؤالاً', 'ok');
     };
     document.getElementById('btn-import-go').onclick = function () {
       try {
@@ -483,8 +550,116 @@
     if (dform) dform.onclick = function () {
       downloadPdf(surveyFormHtml(currentFormSurvey(), currentStdName()), safeName(currentFormSurvey().title) + ' - الاستبيان.pdf');
     };
+    var wform = document.getElementById('btn-word-form');
+    if (wform) wform.onclick = function () {
+      wform.disabled = true;
+      var p = downloadSurveyWord(currentFormSurvey(), currentStdName());
+      if (p && p.then) {
+        p.then(function () { wform.disabled = false; },
+               function (e) { wform.disabled = false; toast('تعذر إنشاء ملف Word: ' + (e && e.message ? e.message : e)); });
+      } else { wform.disabled = false; }
+    };
     var del = document.getElementById('btn-del');
     if (del) del.onclick = deleteSurvey;
+  }
+
+  var PASTE_HINT = 'مثال:\n1. توجد بالمؤسسة خطة استراتيجية معلنة ومتاحة لجميع العاملين.\n2. تُبنى الخطة الاستراتيجية على تحليل واقع المؤسسة واحتياجات أصحاب المصلحة.\n3. ما أكثر ما يحتاج إلى تطوير في المعيار؟\n- التخطيط الاستراتيجي\n- المتابعة والتقييم\n- التوثيق والأدلة';
+
+  var pastePreview = [];
+
+  function parseQuestionsText(txt, axisDefault) {
+    var lines = String(txt || '').replace(/\r/g, '').split('\n');
+    var out = [], cur = null, axis = (axisDefault || '').trim();
+    function push(text) {
+      text = String(text || '').trim();
+      if (!text) return;
+      cur = { text: text, options: [], axis: axis, type: 'scale' };
+      out.push(cur);
+    }
+    lines.forEach(function (raw) {
+      var line = raw.replace(/[\u200e\u200f]/g, '').trim();
+      if (!line) { cur = null; return; }
+      if (/^[-–—•*]\s+/.test(line)) {
+        if (cur) cur.options.push(line.replace(/^[-–—•*]\s+/, '').trim());
+        return;
+      }
+      var mAxis = line.match(/^(?:#|محور\s*[:：])\s*(.+)$/);
+      if (mAxis) { axis = mAxis[1].trim(); cur = null; return; }
+      var numbered = line.match(/^(\d{1,3})\s*[.)\-–]\s*(.+)$/);
+      var body = numbered ? numbered[2].trim() : line;
+      if (/[؟?]/.test(body)) {
+        var segs = [], t = body, idx;
+        while ((idx = t.search(/[؟?]/)) >= 0) {
+          segs.push(t.slice(0, idx + 1).trim());
+          t = t.slice(idx + 1).trim();
+        }
+        if (t) segs.push(t);
+        segs.forEach(push);
+        return;
+      }
+      if (numbered || !cur) push(body);
+      else cur.text = (cur.text + ' ' + body).trim();
+    });
+    out.forEach(function (q) {
+      if (q.options.length >= 2) q.type = 'choice';
+      else { q.options = []; q.type = 'scale'; }
+      if (!q.axis) q.axis = 'عام';
+    });
+    return out;
+  }
+
+  function drawPastePreview() {
+    var host = document.getElementById('paste-preview');
+    var actions = document.getElementById('paste-actions');
+    if (!host) return;
+    if (!pastePreview.length) {
+      host.innerHTML = '<div class="hint">مفيش أسئلة — الصق النص واضغط «تحليل الأسئلة».</div>';
+      if (actions) actions.style.display = 'none';
+      return;
+    }
+    var sc = Number((document.getElementById('paste-scale') || {}).value) === 3 ? 3 : 5;
+    var labs = (sc === 3 ? SCALE_LABELS_3 : SCALE_LABELS).slice().reverse();
+    var chips = labs.map(function (l) { return '<span class="tag">' + esc(l) + '</span>'; }).join(' ');
+    host.innerHTML = '<div class="hint" style="margin:12px 0 8px">الأسئلة اللي اتفصلت (' + pastePreview.length + ') — عدّل أو امسح قبل الإضافة:</div>' +
+      pastePreview.map(function (q, i) {
+        var typeOpts = [['scale', 'مقياس 1-' + sc], ['choice', 'اختيار من متعدد'], ['yesno', 'نعم / لا'], ['text', 'إجابة نصية']].map(function (t) {
+          return '<option value="' + t[0] + '"' + (q.type === t[0] ? ' selected' : '') + '>' + t[1] + '</option>';
+        }).join('');
+        return '<div class="q-card" data-pi="' + i + '">' +
+          '<div class="q-head"><div class="q-num">' + (i + 1) + '</div>' +
+            '<div class="q-tools"><button class="icon-btn" data-pdel="1" title="حذف">✕</button></div></div>' +
+          '<div class="q-grid">' +
+            '<label class="field full" style="margin-bottom:0"><span class="lbl">نص السؤال</span>' +
+              '<input type="text" data-pf="text" value="' + esc(q.text) + '"></label>' +
+            '<label class="field" style="margin-bottom:0"><span class="lbl">المحور</span>' +
+              '<input type="text" data-pf="axis" value="' + esc(q.axis || '') + '"></label>' +
+            '<label class="field" style="margin-bottom:0"><span class="lbl">النوع</span>' +
+              '<select data-pf="type">' + typeOpts + '</select></label>' +
+            (q.type === 'choice' ?
+              '<label class="field full" style="margin-bottom:0"><span class="lbl">الخيارات (كل خيار في سطر)</span>' +
+                '<textarea data-pf="options">' + esc((q.options || []).join('\n')) + '</textarea></label>' : '') +
+            (q.type === 'scale' ? '<div class="hint full">الخيارات: ' + chips + '</div>' : '') +
+          '</div></div>';
+      }).join('');
+    if (actions) {
+      actions.style.display = 'flex';
+      document.getElementById('paste-count').textContent = pastePreview.length + ' سؤال جاهز للإضافة';
+    }
+    Array.prototype.forEach.call(host.querySelectorAll('[data-pi]'), function (card) {
+      var i = Number(card.getAttribute('data-pi'));
+      Array.prototype.forEach.call(card.querySelectorAll('[data-pf]'), function (inp) {
+        var f = inp.getAttribute('data-pf');
+        var handler = function () {
+          if (f === 'options') pastePreview[i].options = inp.value.split('\n').map(function (x) { return x.trim(); }).filter(Boolean);
+          else pastePreview[i][f] = inp.value;
+          if (f === 'type') drawPastePreview();
+        };
+        inp.addEventListener('change', handler);
+        if (f !== 'type') inp.addEventListener('input', handler);
+      });
+      var db = card.querySelector('[data-pdel]');
+      if (db) db.onclick = function () { pastePreview.splice(i, 1); drawPastePreview(); };
+    });
   }
 
   function drawQuestions() {
@@ -517,6 +692,12 @@
             '<select data-f="type">' + typeOpts + '</select></label>' +
           '<label class="field" style="margin-bottom:0"><span class="lbl">المحور</span>' +
             '<input type="text" data-f="axis" list="axes-list" value="' + esc(q.axis || '') + '"></label>' +
+          (q.type === 'scale' ?
+            '<label class="field" style="margin-bottom:0"><span class="lbl">المقياس</span>' +
+              '<select data-f="scale">' +
+                '<option value="5"' + (qMax(q) === 5 ? ' selected' : '') + '>خماسي (5 خيارات)</option>' +
+                '<option value="3"' + (qMax(q) === 3 ? ' selected' : '') + '>ثلاثي (3 خيارات)</option>' +
+              '</select></label>' : '') +
           (q.type === 'choice' ?
             '<label class="field full" style="margin-bottom:0"><span class="lbl">الخيارات (كل خيار في سطر)</span>' +
               '<textarea data-f="options" class="mono">' + esc((q.options || []).join('\n')) + '</textarea></label>' : '') +
@@ -533,6 +714,7 @@
         var f = inp.getAttribute('data-f');
         var handler = function () {
           if (f === 'required') editorQs[i].required = inp.checked;
+          else if (f === 'scale') editorQs[i].scale = Number(inp.value) === 3 ? 3 : 5;
           else if (f === 'options') editorQs[i].options = inp.value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
           else editorQs[i][f] = inp.value;
           if (f === 'type') drawQuestions();
@@ -571,6 +753,7 @@
       questions: editorQs.map(function (q) {
         return {
           id: q.id || qid(), type: q.type, axis: q.axis || '', text: q.text.trim(),
+          scale: q.type === 'scale' ? qMax(q) : undefined,
           options: q.type === 'choice' ? (q.options || []) : undefined,
           required: !!q.required
         };
@@ -607,7 +790,7 @@
   /* ---------------- analysis ---------------- */
   function analyze(survey, responses) {
     var qs = survey.questions || [];
-    var out = { qs: qs, n: responses.length, perQ: {}, axes: [], overall: null, strengths: [], weaknesses: [] };
+    var out = { qs: qs, n: responses.length, max: sMax(qs), perQ: {}, axes: [], overall: null, strengths: [], weaknesses: [] };
     var axisAcc = {};
     qs.forEach(function (q) {
       out.perQ[q.id] = { q: q, nums: [], counts: {}, texts: [], axis: q.axis || 'بدون محور' };
@@ -650,8 +833,8 @@
       return { name: k, avg: a.nums.reduce(function (x, y) { return x + y; }, 0) / a.nums.length, count: a.nums.length, questions: a.questions };
     }).sort(function (a, b) { return b.avg - a.avg; });
 
-    out.strengths = out.axes.filter(function (a) { return a.avg >= 4; });
-    out.weaknesses = out.axes.filter(function (a) { return a.avg < 3.5; });
+    out.strengths = out.axes.filter(function (a) { return a.avg >= out.max * 0.8; });
+    out.weaknesses = out.axes.filter(function (a) { return a.avg < out.max * 0.7; });
     if (!out.strengths.length && out.axes.length) out.strengths = [out.axes[0]];
     if (!out.weaknesses.length && out.axes.length > 1) out.weaknesses = [out.axes[out.axes.length - 1]];
     return out;
@@ -672,12 +855,13 @@
     var a = analyze(survey, responses || []);
     var std = survey.sv_standards ? survey.sv_standards.code + ' — ' + survey.sv_standards.name : '';
 
+    var M = a.max;
     var axisHtml = a.axes.map(function (ax) {
-      var pct = (ax.avg / 5) * 100;
-      var cls = ax.avg >= 4 ? 'gold' : (ax.avg < 3.5 ? 'red' : '');
+      var pct = (ax.avg / M) * 100;
+      var cls = ax.avg >= M * 0.8 ? 'gold' : (ax.avg < M * 0.7 ? 'red' : '');
       return '<div class="axis-row">' +
         '<div class="axis-top"><span class="axis-name">' + esc(ax.name) + '</span>' +
-        '<span class="axis-score">' + fmt(ax.avg) + ' من 5</span></div>' +
+        '<span class="axis-score">' + fmt(ax.avg) + ' من ' + M + '</span></div>' +
         '<div class="bar ' + cls + '"><span style="width:' + pct + '%"></span></div>' +
         '<div class="hint">' + ax.count + ' إجابة على أسئلة هذا المحور</div>' +
       '</div>';
@@ -689,13 +873,15 @@
       if (q.type === 'scale') {
         var max = 0;
         for (var k in rec.counts) max = Math.max(max, rec.counts[k]);
-        var cols = [1, 2, 3, 4, 5].map(function (n) {
+        var scaleNums = [];
+        for (var sn = 1; sn <= qMax(q); sn++) scaleNums.push(sn);
+        var cols = scaleNums.map(function (n) {
           var c = rec.counts[n] || 0;
           var h = max ? Math.max(3, (c / max) * 52) : 3;
           return '<div class="col"><div class="fill" style="height:' + h + 'px" title="' + c + '"></div>' +
             '<div class="cap">' + n + '</div></div>';
         }).join('');
-        inner = '<div class="hint">المتوسط: <strong>' + (rec.avg !== undefined ? fmt(rec.avg) : '—') + '</strong> من 5 — عدد الإجابات: ' + rec.nums.length + '</div>' +
+        inner = '<div class="hint">المتوسط: <strong>' + (rec.avg !== undefined ? fmt(rec.avg) : '—') + '</strong> من ' + qMax(q) + ' — عدد الإجابات: ' + rec.nums.length + '</div>' +
           '<div class="dist">' + cols + '</div>';
       } else if (q.type === 'choice' || q.type === 'yesno') {
         var total = 0;
@@ -720,12 +906,12 @@
     var swHtml = '<div class="sw">' +
       '<div class="sw-box strength"><h4>نقاط القوة</h4>' +
         (a.strengths.length ? '<ul>' + a.strengths.map(function (x) {
-          return '<li>' + esc(x.name) + ' — متوسط ' + fmt(x.avg) + ' من 5</li>';
+          return '<li>' + esc(x.name) + ' — متوسط ' + fmt(x.avg) + ' من ' + M + '</li>';
         }).join('') + '</ul>' : '<p class="hint">لا توجد بيانات كافية.</p>') +
       '</div>' +
       '<div class="sw-box weakness"><h4>نقاط تحتاج تحسيناً</h4>' +
         (a.weaknesses.length ? '<ul>' + a.weaknesses.map(function (x) {
-          return '<li>' + esc(x.name) + ' — متوسط ' + fmt(x.avg) + ' من 5</li>';
+          return '<li>' + esc(x.name) + ' — متوسط ' + fmt(x.avg) + ' من ' + M + '</li>';
         }).join('') + '</ul>' : '<p class="hint">لا توجد بيانات كافية.</p>') +
       '</div>' +
     '</div>';
@@ -751,7 +937,7 @@
       '<div class="grid cols-3">' +
         kpi('الاستجابات', a.n, 'عدد المشاركات المسجلة') +
         kpi('عدد الأسئلة', a.qs.length, 'في هذا الاستبيان') +
-        kpi('المتوسط العام', a.overall !== null ? fmt(a.overall) + ' من 5' : '—', 'على أسئلة المقياس') +
+        kpi('المتوسط العام', a.overall !== null ? fmt(a.overall) + ' من ' + a.max : '—', 'على أسئلة المقياس') +
       '</div>' +
       '<div class="card"><h2>تحليل المحاور</h2>' + axisHtml + '</div>' +
       '<div class="card"><h2>نقاط القوة والضعف</h2>' + swHtml + '</div>' +
@@ -770,7 +956,7 @@
 
   function answerText(q, v) {
     if (v === undefined || v === null || v === '') return '';
-    if (q.type === 'scale') return String(v) + ' من 5';
+    if (q.type === 'scale') return String(v) + ' من ' + qMax(q);
     if (q.type === 'yesno') return (v === true || v === 'yes' || v === 'نعم') ? 'نعم' : 'لا';
     return String(v);
   }
@@ -815,9 +1001,9 @@
     var body = qs.map(function (q, i) {
       var ans;
       if (q.type === 'scale') {
-        ans = '<div class="pd-opts">' + [1, 2, 3, 4, 5].map(function (n) {
-          return '<span class="pd-opt"><span class="pd-box"></span>' + n + ' من 5</span>';
-        }).join('') + '</div>';
+        var labs = qLabels(q), mx = qMax(q), cells = [];
+        for (var n = mx; n >= 1; n--) cells.push('<span class="pd-opt"><span class="pd-box"></span>' + labs[n - 1] + '</span>');
+        ans = '<div class="pd-opts">' + cells.join('') + '</div>';
       } else if (q.type === 'yesno') {
         ans = '<div class="pd-opts"><span class="pd-opt"><span class="pd-box"></span>نعم</span>' +
           '<span class="pd-opt"><span class="pd-box"></span>لا</span></div>';
@@ -842,21 +1028,21 @@
     var kpis = '<table class="pd-kpi"><tr>' +
       '<td><div class="pd-kpi-v">' + a.n + '</div><div class="pd-kpi-l">عدد الاستجابات</div></td>' +
       '<td><div class="pd-kpi-v">' + a.qs.length + '</div><div class="pd-kpi-l">عدد الأسئلة</div></td>' +
-      '<td><div class="pd-kpi-v">' + (a.overall !== null ? fmt(a.overall) + ' من 5' : '—') + '</div><div class="pd-kpi-l">المتوسط العام</div></td>' +
+      '<td><div class="pd-kpi-v">' + (a.overall !== null ? fmt(a.overall) + ' من ' + a.max : '—') + '</div><div class="pd-kpi-l">المتوسط العام</div></td>' +
       '</tr></table>';
 
     var axis = a.axes.length ? '<h2 class="pd-h2">تحليل المحاور</h2>' +
       '<table class="pd-tbl"><thead><tr><th>المحور</th><th>المتوسط</th><th>عدد الإجابات</th></tr></thead><tbody>' +
       a.axes.map(function (ax) {
-        return '<tr><td>' + esc(ax.name) + '</td><td>' + fmt(ax.avg) + ' من 5</td><td>' + ax.count + '</td></tr>';
+        return '<tr><td>' + esc(ax.name) + '</td><td>' + fmt(ax.avg) + ' من ' + a.max + '</td><td>' + ax.count + '</td></tr>';
       }).join('') + '</tbody></table>' : '';
 
     var sw = '<h2 class="pd-h2">نقاط القوة والضعف</h2><table class="pd-tbl pd-sw"><tbody>' +
       '<tr><th>نقاط القوة</th><td>' + (a.strengths.length ? a.strengths.map(function (x) {
-        return esc(x.name) + ' — متوسط ' + fmt(x.avg) + ' من 5';
+        return esc(x.name) + ' — متوسط ' + fmt(x.avg) + ' من ' + a.max;
       }).join('<br>') : 'لا توجد بيانات كافية.') + '</td></tr>' +
       '<tr><th>نقاط تحتاج تحسيناً</th><td>' + (a.weaknesses.length ? a.weaknesses.map(function (x) {
-        return esc(x.name) + ' — متوسط ' + fmt(x.avg) + ' من 5';
+        return esc(x.name) + ' — متوسط ' + fmt(x.avg) + ' من ' + a.max;
       }).join('<br>') : 'لا توجد بيانات كافية.') + '</td></tr>' +
       '</tbody></table>';
 
@@ -866,13 +1052,13 @@
       var tag = q.axis ? ' <span class="pd-tag">' + esc(q.axis) + '</span>' : '';
       var head = '<div class="pd-qtext">' + (i + 1) + '. ' + esc(q.text || '') + tag + '</div>';
       if (q.type === 'scale') {
-        rows = [1, 2, 3, 4, 5].map(function (n) {
+        rows = (function () { var arr = []; for (var sn = 1; sn <= qMax(q); sn++) arr.push(sn); return arr; })().map(function (n) {
           var c = rec.counts[n] || 0;
           var pct = rec.nums.length ? (c / rec.nums.length) * 100 : 0;
           return '<tr><td>' + n + '</td><td>' + c + '</td><td>' + fmt(pct, 1) + '%</td></tr>';
         }).join('');
         return '<div class="pd-q">' + head +
-          '<div class="pd-meta">المتوسط: ' + (rec.avg !== undefined ? fmt(rec.avg) : '—') + ' من 5 — عدد الإجابات: ' + rec.nums.length + '</div>' +
+          '<div class="pd-meta">المتوسط: ' + (rec.avg !== undefined ? fmt(rec.avg) : '—') + ' من ' + qMax(q) + ' — عدد الإجابات: ' + rec.nums.length + '</div>' +
           '<table class="pd-tbl pd-small"><thead><tr><th>الدرجة</th><th>التكرار</th><th>النسبة</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
       }
       if (q.type === 'choice' || q.type === 'yesno') {
@@ -1191,11 +1377,13 @@
     var qHtml = qs.map(function (q, i) {
       var inner = '';
       if (q.type === 'scale') {
-        inner = '<div class="scale-opts">' + [1, 2, 3, 4, 5].map(function (n) {
-          return '<label class="scale-opt" data-sq="' + q.id + '" data-val="' + n + '">' +
-            '<input type="radio" name="' + q.id + '" value="' + n + '">' +
-            '<span class="num">' + n + '</span><span>' + esc(SCALE_LABELS[n - 1]) + '</span></label>';
-        }).join('') + '</div>';
+        var plabs = qLabels(q), pmx = qMax(q), popts = [];
+        for (var pn = pmx; pn >= 1; pn--) {
+          popts.push('<label class="scale-opt" data-sq="' + q.id + '" data-val="' + pn + '">' +
+            '<input type="radio" name="' + q.id + '" value="' + pn + '">' +
+            '<span class="num">' + pn + '</span><span>' + esc(plabs[pn - 1]) + '</span></label>');
+        }
+        inner = '<div class="scale-opts">' + popts.join('') + '</div>';
       } else if (q.type === 'yesno') {
         inner = '<div class="scale-opts">' + [['yes', 'نعم'], ['no', 'لا']].map(function (o) {
           return '<label class="scale-opt" data-sq="' + q.id + '" data-val="' + o[0] + '">' +
@@ -1344,6 +1532,123 @@
         go.disabled = false; go.textContent = 'حفظ كلمة المرور';
       }
     };
+  }
+
+  /* ---------------- word export ---------------- */
+  function saveBlob(blob, filename) {
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () {
+      URL.revokeObjectURL(url);
+      if (a.parentNode) a.parentNode.removeChild(a);
+    }, 4000);
+  }
+
+  function wordDate() {
+    try { return new Date().toLocaleDateString('ar-EG-u-nu-latn', { dateStyle: 'long' }); } catch (e) { return ''; }
+  }
+
+  function surveyWordFallback(survey, stdName, fname) {
+    var qs = survey.questions || [];
+    var rows = qs.map(function (q, i) {
+      var ans;
+      if (q.type === 'scale') {
+        var labs = qLabels(q), mx = qMax(q), cells = [];
+        for (var n = mx; n >= 1; n--) cells.push('☐ ' + labs[n - 1]);
+        ans = cells.join('&nbsp;&nbsp;&nbsp;&nbsp;');
+      } else if (q.type === 'yesno') {
+        ans = '☐ نعم&nbsp;&nbsp;&nbsp;&nbsp;☐ لا';
+      } else if (q.type === 'choice') {
+        ans = (q.options || []).map(function (o) { return '☐ ' + esc(o); }).join('<br>');
+      } else {
+        ans = '________________________________________';
+      }
+      return '<p style="margin:12pt 0 4pt"><b>' + (i + 1) + '. ' + esc(q.text || '') + '</b>' +
+        (q.axis ? ' <span style="color:#8a6d1f;font-size:9pt">[' + esc(q.axis) + ']</span>' : '') + '</p>' +
+        '<p style="margin:0 0 10pt;color:#333">' + ans + '</p>';
+    }).join('');
+    var html = '<html dir="rtl"><head><meta charset="utf-8"><style>' +
+      'body{font-family:Arial,sans-serif;direction:rtl}' +
+      'h1{color:#12304f;font-size:18pt;margin:0 0 4pt}' +
+      '.meta{color:#555;font-size:10pt;margin-bottom:12pt}' +
+      '</style></head><body>' +
+      '<div style="color:#12304f;font-weight:bold">' + DOC_UNIT + '</div>' +
+      '<div style="color:#555;font-size:10pt">' + DOC_COLLEGE + '</div>' +
+      '<h1>' + esc(survey.title || 'بدون عنوان') + '</h1>' +
+      '<div class="meta">' + esc(stdName || '') + ' · ' + qs.length + ' سؤال · ' + wordDate() + '</div><hr>' +
+      rows + '</body></html>';
+    saveBlob(new Blob(['\ufeff' + html], { type: 'application/msword' }), fname.replace(/\.docx$/, '.doc'));
+  }
+
+  function surveyWordDocx(survey, stdName) {
+    var D = window.docx;
+    var qs = survey.questions || [];
+    var CH = [];
+    var NAVY = '12304F', GOLD = '9A7612', GREY = '555F6B', DARK = '1B222B';
+    function P(text, o) {
+      o = o || {};
+      var para = {
+        bidirectional: true,
+        alignment: o.center ? D.AlignmentType.CENTER : D.AlignmentType.RIGHT,
+        spacing: { before: o.before || 0, after: o.after === undefined ? 60 : o.after, line: 300 },
+        children: [new D.TextRun({
+          text: text || '', bold: !!o.bold, size: Math.round((o.size || 11) * 2),
+          color: o.color || DARK, rightToLeft: true, font: 'Arial'
+        })]
+      };
+      if (o.shade) para.shading = { type: D.ShadingType.CLEAR, fill: o.shade };
+      if (o.border) para.border = { bottom: { style: D.BorderStyle.SINGLE, size: 6, space: 1, color: o.border } };
+      return new D.Paragraph(para);
+    }
+    CH.push(P(DOC_UNIT, { center: true, bold: true, size: 12.5, color: NAVY, after: 20 }));
+    CH.push(P(DOC_COLLEGE, { center: true, size: 10.5, color: GREY, after: 200 }));
+    CH.push(P(survey.title || 'بدون عنوان', { center: true, bold: true, size: 19, color: NAVY, after: 60 }));
+    if (stdName) CH.push(P(stdName, { center: true, bold: true, size: 12, color: GOLD, after: 40 }));
+    CH.push(P(qs.length + ' سؤالاً · ' + wordDate(), { center: true, size: 10, color: GREY, after: 60 }));
+    CH.push(P('', { border: 'D6DEE7', after: 140 }));
+    if (survey.description) CH.push(P(survey.description, { size: 9.5, color: GREY, after: 160 }));
+    var lastAxis = null;
+    qs.forEach(function (q, i) {
+      if (q.axis && q.axis !== lastAxis) {
+        lastAxis = q.axis;
+        CH.push(P('  ' + q.axis, { bold: true, size: 12, color: NAVY, shade: 'EEF3F9', before: 160, after: 90 }));
+      }
+      CH.push(P((i + 1) + '. ' + (q.text || '') + (q.required === false ? '  (اختياري)' : ''), { bold: true, size: 11.5, before: 80, after: 40 }));
+      if (q.type === 'scale') {
+        var labs = qLabels(q), mx = qMax(q), cells = [];
+        for (var n = mx; n >= 1; n--) cells.push('☐ ' + labs[n - 1]);
+        CH.push(P(cells.join('     '), { size: 10.5, color: GREY, after: 100 }));
+      } else if (q.type === 'yesno') {
+        CH.push(P('☐ نعم     ☐ لا', { size: 10.5, color: GREY, after: 100 }));
+      } else if (q.type === 'choice') {
+        var opts = q.options || [];
+        opts.forEach(function (o, k) { CH.push(P('☐   ' + o, { size: 10.5, after: k === opts.length - 1 ? 100 : 20 })); });
+      } else {
+        for (var t = 0; t < 3; t++) CH.push(P('', { border: 'C9D3DE', after: 90 }));
+      }
+    });
+    CH.push(P('', { border: 'D6DEE7', before: 120, after: 60 }));
+    CH.push(P(DOC_UNIT + ' — ' + DOC_COLLEGE, { center: true, size: 9, color: GREY }));
+    var doc = new D.Document({
+      sections: [{
+        properties: { page: { margin: { top: 1000, bottom: 1000, left: 1100, right: 1100 } } },
+        children: CH
+      }]
+    });
+    return D.Packer.toBlob(doc);
+  }
+
+  function downloadSurveyWord(survey, stdName) {
+    var fname = safeName(survey.title) + ' - الاستبيان.docx';
+    if (!window.docx || !window.docx.Packer) {
+      surveyWordFallback(survey, stdName, fname);
+      return null;
+    }
+    return surveyWordDocx(survey, stdName).then(function (blob) { saveBlob(blob, fname); });
   }
 
   /* ---------------- router ---------------- */

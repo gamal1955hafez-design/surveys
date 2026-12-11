@@ -510,24 +510,23 @@
     document.getElementById('btn-paste-parse').onclick = function () {
       var txt = document.getElementById('paste-text').value;
       if (!txt.trim()) { toast('الصق الأسئلة الأول'); return; }
-      pastePreview = parseQuestionsText(txt, document.getElementById('paste-axis').value.trim());
+      var parsed = parseQuestionsText(txt, document.getElementById('paste-axis').value.trim());
+      pastePreview = parsed.items || [];
+      if (parsed.title) {
+        var tt = document.getElementById('sv-title');
+        if (tt && !tt.value.trim()) tt.value = parsed.title;
+      }
+      if (parsed.description) {
+        var dd = document.getElementById('sv-desc');
+        if (dd && !dd.value.trim()) dd.value = parsed.description;
+      }
+      if (!pastePreview.length) { toast('لم يتم التعرف على أسئلة في النص'); }
       drawPastePreview();
     };
     document.getElementById('paste-scale').onchange = function () { if (pastePreview.length) drawPastePreview(); };
     document.getElementById('btn-paste-go').onclick = function () {
       if (!pastePreview.length) { toast('مفيش أسئلة جاهزة'); return; }
-      var sc = Number(document.getElementById('paste-scale').value) === 3 ? 3 : 5;
-      var added = 0;
-      pastePreview.forEach(function (q) {
-        if (!q.text || !q.text.trim()) return;
-        editorQs.push({
-          id: qid(), type: q.type, axis: (q.axis || '').trim() || 'عام', text: q.text.trim(),
-          options: q.type === 'choice' ? (q.options || []) : undefined,
-          scale: q.type === 'scale' ? sc : undefined,
-          required: true
-        });
-        added++;
-      });
+      var added = applyParsed({ items: pastePreview });
       pastePreview = [];
       document.getElementById('paste-preview').innerHTML = '';
       document.getElementById('paste-actions').style.display = 'none';
@@ -584,45 +583,145 @@
 
   var pastePreview = [];
 
+  var META_LINE = [
+    /^وحدة الاستبيانات/, /^كلية علوم الرياضة/, /^جامعة طنطا/,
+    /^STD-\s*\d+/, /^\d+\s*سؤال/, /^استبيان\s+—/, /^وحدة الاستبيانات الإلكترونية\s+—/
+  ];
+  function isMetaLine(l) {
+    return META_LINE.some(function (r) { return r.test(l); });
+  }
+  function isScaleRow(l) {
+    if (!/[☐□◻◼]/.test(l)) return false;
+    if (!/[١٢٣٤٥1-5]/.test(l)) return false;
+    return /(أوافق|موافق|محايد)/.test(l);
+  }
+  function looksLikeAxis(l) {
+    var t = String(l || '').trim();
+    if (!t || t.length > 42) return false;
+    if (/[؟?!]/.test(t)) return false;
+    if (/[.:;،]$/.test(t)) return false;
+    if (/[:：—–]/.test(t)) return false;
+    if (/^(سؤال|ملاحظة|السؤال)\b/.test(t)) return false;
+    return true;
+  }
+
   function parseQuestionsText(txt, axisDefault) {
-    var lines = String(txt || '').replace(/\r/g, '').split('\n');
-    var out = [], cur = null, axis = (axisDefault || '').trim();
-    function push(text) {
-      text = String(text || '').trim();
-      if (!text) return;
-      cur = { text: text, options: [], axis: axis, type: 'scale' };
-      out.push(cur);
+    var raw = String(txt || '').replace(/\r/g, '').split('\n');
+    var tokens = [];
+    var lastQ = null;
+    var startedQ = false;
+
+    function clean(x) {
+      return String(x || '').replace(/[\u200e\u200f\u202a-\u202e]/g, '').replace(/\s+/g, ' ').trim();
     }
-    lines.forEach(function (raw) {
-      var line = raw.replace(/[\u200e\u200f]/g, '').trim();
-      if (!line) { cur = null; return; }
-      if (/^[-–—•*]\s+/.test(line)) {
-        if (cur) cur.options.push(line.replace(/^[-–—•*]\s+/, '').trim());
+
+    var hasNumbered = raw.some(function (l0) {
+      return /^\d{1,3}\s*[.)\-–]\s+\S/.test(clean(l0));
+    });
+
+    raw.forEach(function (line0) {
+      var line = clean(line0);
+      if (!line) return;
+      if (isMetaLine(line)) return;
+
+      var mAxis = /^(?:#|محور\s*[:：])\s*(.+)$/.exec(line);
+      if (mAxis) {
+        tokens.push({ t: 'axis', text: clean(mAxis[1]) });
+        lastQ = null;
         return;
       }
-      var mAxis = line.match(/^(?:#|محور\s*[:：])\s*(.+)$/);
-      if (mAxis) { axis = mAxis[1].trim(); cur = null; return; }
-      var numbered = line.match(/^(\d{1,3})\s*[.)\-–]\s*(.+)$/);
-      var body = numbered ? numbered[2].trim() : line;
-      if (/[؟?]/.test(body)) {
-        var segs = [], t = body, idx;
-        while ((idx = t.search(/[؟?]/)) >= 0) {
-          segs.push(t.slice(0, idx + 1).trim());
-          t = t.slice(idx + 1).trim();
+
+      if (isScaleRow(line)) { if (lastQ) lastQ.scaleRow = true; return; }
+
+      var mOpt = /^[☐□◻◼▪•●○]\s*(.+)$/.exec(line) || /^[-–—*]\s+(.+)$/.exec(line);
+      if (mOpt) {
+        var opt = clean(mOpt[1]).replace(/^[☐□◻◼▪•●○]\s*/, '');
+        if (opt && lastQ && opt.length <= 90) { lastQ.options.push(opt); return; }
+      }
+
+      var mNum = /^(\d{1,3})\s*[.)\-–]\s*(.+)$/.exec(line);
+      if (mNum) {
+        var body = clean(mNum[2]);
+        var optional = false;
+        if (/\(?\s*اختياري\s*\)?/.test(body)) {
+          optional = true;
+          body = clean(body.replace(/\(?\s*اختياري\s*\)?/g, ''));
         }
-        if (t) segs.push(t);
-        segs.forEach(push);
+        body = clean(body.replace(/\(\s*لا أوافق بشدة[\s\S]*?\)\s*$/, ''));
+        var q = { text: body, options: [], required: !optional, scaleRow: false };
+        tokens.push({ t: 'q', q: q });
+        lastQ = q;
+        startedQ = true;
         return;
       }
-      if (numbered || !cur) push(body);
-      else cur.text = (cur.text + ' ' + body).trim();
+
+      if (looksLikeAxis(line) && (!lastQ || /[.؟!:]$/.test(lastQ.text) || lastQ.options.length)) {
+        tokens.push({ t: 'axis', text: line });
+        lastQ = null;
+        return;
+      }
+
+      if (!startedQ && hasNumbered) {
+        tokens.push({ t: 'pre', text: line });
+        return;
+      }
+      if (lastQ && !/[.؟!:]$/.test(lastQ.text)) { lastQ.text = clean(lastQ.text + ' ' + line); return; }
+      var nq = { text: line, options: [], required: true, scaleRow: false };
+      tokens.push({ t: 'q', q: nq });
+      lastQ = nq;
+      startedQ = true;
     });
-    out.forEach(function (q) {
-      if (q.options.length >= 2) q.type = 'choice';
-      else { q.options = []; q.type = 'scale'; }
-      if (!q.axis) q.axis = 'عام';
+
+    var items = [], axis = (axisDefault || '').trim(), pre = [];
+    tokens.forEach(function (tk) {
+      if (tk.t === 'axis') { axis = tk.text; return; }
+      if (tk.t === 'pre') { pre.push(tk.text); return; }
+      var q = tk.q;
+      var text = clean(q.text);
+      if (!text) return;
+      var type = 'scale';
+      if (q.options.length >= 2) type = 'choice';
+      else if (!q.required) type = 'text';
+      else if (/(مقترحات|ملاحظات|اذكر|اكتب|برأيك|اقترح)/.test(text) && q.options.length === 0) type = 'text';
+      items.push({
+        text: text,
+        type: type,
+        axis: axis || 'عام',
+        options: type === 'choice' ? q.options : [],
+        required: q.required !== false
+      });
     });
-    return out;
+
+    var meta = { title: '', description: '' };
+    pre.forEach(function (line) {
+      if (!meta.title) { meta.title = line; return; }
+      if (!meta.description && /[.]$/.test(line) && line.length > 30) { meta.description = line; return; }
+    });
+
+    return { items: items, title: meta.title, description: meta.description };
+  }
+
+  function applyParsed(p) {
+    var sc = Number((document.getElementById('paste-scale') || {}).value) === 3 ? 3 : 5;
+    var added = 0;
+    (p.items || []).forEach(function (q) {
+      if (!q.text || !q.text.trim()) return;
+      editorQs.push({
+        id: qid(),
+        type: q.type,
+        axis: (q.axis || '').trim() || 'عام',
+        text: q.text.trim(),
+        options: q.type === 'choice' ? (q.options || []) : undefined,
+        scale: q.type === 'scale' ? sc : undefined,
+        required: q.required !== false
+      });
+      added++;
+    });
+    var t = document.getElementById('sv-title');
+    var d = document.getElementById('sv-desc');
+    if (t && !t.value.trim() && p.title) t.value = p.title;
+    if (d && !d.value.trim() && p.description) d.value = p.description;
+    return added;
   }
 
   function drawPastePreview() {
@@ -783,13 +882,24 @@
   }
 
   async function doSaveSurvey() {
+    saveMsg('');
+    if (!editorQs.length) {
+      var pasteEl = document.getElementById('paste-text');
+      if (pasteEl && pasteEl.value.trim()) {
+        var parsed = parseQuestionsText(pasteEl.value, (document.getElementById('paste-axis') || {}).value || '');
+        if (parsed.items && parsed.items.length) {
+          applyParsed(parsed);
+          drawQuestions();
+          toast('اتعرفنا على ' + parsed.items.length + ' سؤال من النص الملصوق', 'ok');
+        }
+      }
+    }
     var titleEl = document.getElementById('sv-title');
     var title = titleEl ? titleEl.value.trim() : '';
     var desc = document.getElementById('sv-desc').value.trim();
     var status = document.getElementById('sv-status').value;
     var stdEl = document.getElementById('sv-standard');
     var stdId = staff.role === 'standard' ? staff.standard_id : (stdEl ? stdEl.value : '');
-    saveMsg('');
     if (!title) { saveMsg('اكتب عنوان الاستبيان الأول.', 'err'); if (titleEl) { titleEl.focus(); titleEl.scrollIntoView({ block: 'center' }); } return; }
     if (!editorQs.length) { saveMsg('أضف سؤالاً واحداً على الأقل قبل الحفظ.', 'err'); return; }
     var badIdx = -1;

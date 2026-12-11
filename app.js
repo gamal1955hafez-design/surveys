@@ -760,6 +760,7 @@
     box.className = 'alert' + (kind === 'ok' ? ' ok' : '');
     box.textContent = msg;
     box.style.display = 'block';
+    if (kind === 'err') toast(msg);
     try { box.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) { /* ignore */ }
   }
 
